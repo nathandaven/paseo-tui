@@ -238,8 +238,8 @@ func (m Model) runningPanes() []*daemonTerm {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].info.Cwd != out[j].info.Cwd {
-			return out[i].info.Cwd < out[j].info.Cwd
+		if out[i].dir != out[j].dir {
+			return out[i].dir < out[j].dir
 		}
 		return out[i].popup < out[j].popup
 	})

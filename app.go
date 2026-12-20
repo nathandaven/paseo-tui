@@ -2189,7 +2189,7 @@ func (m Model) quit(key string) (tea.Model, tea.Cmd) {
 	if ps := m.runningPanes(); len(ps) > 0 {
 		var names []string
 		for _, p := range ps {
-			names = append(names, p.info.Name+" ("+filepath.Base(p.info.Cwd)+")")
+			names = append(names, p.info.Name+" ("+filepath.Base(p.dir)+")")
 		}
 		q = fmt.Sprintf("Quit paseo-tui? %s still running in the background and will close too.\n\nUnsaved changes there are lost.",
 			strings.Join(names, ", ")+map[bool]string{true: " is", false: " are"}[len(names) == 1])
@@ -2206,7 +2206,7 @@ func (m *Model) shutdown() {
 	}
 	for _, p := range m.runningPanes() {
 		if m.br != nil {
-			_, _ = m.br.Call("termKill", map[string]any{"termId": p.info.ID}, 500*time.Millisecond)
+			_, _ = m.br.Call("termKill", map[string]any{"termId": p.info.ID}, 3*time.Second)
 		}
 	}
 }
@@ -2491,7 +2491,7 @@ func (m Model) viewFooter() string {
 		// this workspace's hidden panes, and how many other workspaces have some open
 		dir, elsewhere := m.workspaceDir(), 0
 		for _, p := range ps {
-			if p.info.Cwd != dir {
+			if p.dir != dir {
 				elsewhere++
 				continue
 			}

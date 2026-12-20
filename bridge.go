@@ -18,6 +18,7 @@ import (
 type Bridge struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
+	out     chan []byte // requests queued for the writer goroutine
 	mu      sync.Mutex
 	nextID  int
 	pending map[int]chan bridgeRes
@@ -142,12 +143,13 @@ func StartBridge(node, script string, args, env []string) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bridge{cmd: cmd, stdin: stdin, pending: map[int]chan bridgeRes{}, Events: make(chan BridgeMsg, 1024)}
+	b := &Bridge{cmd: cmd, stdin: stdin, out: make(chan []byte, 256), pending: map[int]chan bridgeRes{}, Events: make(chan BridgeMsg, 1024)}
 	cmd.Stderr = &limitedWriter{buf: &b.stderr, max: 8192}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	go b.read(stdout)
+	go b.write()
 	return b, nil
 }
 
@@ -197,18 +199,47 @@ func (b *Bridge) read(r io.Reader) {
 }
 
 // Call sends a request and waits for its response.
+// write is the only goroutine that writes to the bridge, so a full pipe never
+// blocks the UI, which is what a chatty terminal would otherwise do.
+func (b *Bridge) write() {
+	for line := range b.out {
+		if _, err := b.stdin.Write(line); err != nil {
+			return
+		}
+	}
+}
+
+// send queues a request. Notify drops it rather than wait, since input and
+// resizes are only useful when they arrive promptly.
+func (b *Bridge) send(line []byte, wait bool) bool {
+	if wait {
+		select {
+		case b.out <- line:
+			return true
+		case <-time.After(10 * time.Second):
+			return false
+		}
+	}
+	select {
+	case b.out <- line:
+		return true
+	default:
+		return false
+	}
+}
+
 // Notify sends an op and ignores the answer, for input and resizes where waiting
 // would only add latency.
 func (b *Bridge) Notify(op string, fields map[string]any) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.nextID++
 	req := map[string]any{"id": b.nextID, "op": op}
 	for k, v := range fields {
 		req[k] = v
 	}
+	b.mu.Unlock()
 	if line, err := json.Marshal(req); err == nil {
-		_, _ = b.stdin.Write(append(line, '\n'))
+		b.send(append(line, '\n'), false)
 	}
 }
 
@@ -223,10 +254,12 @@ func (b *Bridge) Call(op string, fields map[string]any, timeout time.Duration) (
 		req[k] = v
 	}
 	line, _ := json.Marshal(req)
-	_, err := b.stdin.Write(append(line, '\n'))
 	b.mu.Unlock()
-	if err != nil {
-		return nil, fmt.Errorf("bridge not running")
+	if !b.send(append(line, '\n'), true) {
+		b.mu.Lock()
+		delete(b.pending, id)
+		b.mu.Unlock()
+		return nil, fmt.Errorf("bridge is not taking requests")
 	}
 	select {
 	case r := <-ch:

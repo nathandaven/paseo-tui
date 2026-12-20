@@ -31,6 +31,7 @@ type TermInfo struct {
 // daemonTerm is one terminal's screen here plus what the tab bar shows.
 type daemonTerm struct {
 	info  TermInfo
+	dir   string   // the workspace directory it was opened for, which the daemon may resolve
 	popup paneKind // the pane it serves, or paneTab
 	emu   *vt.SafeEmulator
 	w, h  int
@@ -126,7 +127,7 @@ func (m *Model) openTerm(workspaceID, cwd, name, command string, args []string, 
 			return termCreatedMsg{err: err}
 		}
 		info.Name = name
-		return termCreatedMsg{term: &daemonTerm{info: info, popup: popup}, back: back}
+		return termCreatedMsg{term: &daemonTerm{info: info, dir: cwd, popup: popup}, back: back}
 	}
 }
 
@@ -142,17 +143,22 @@ func (m *Model) adopt(t *daemonTerm, back string) tea.Cmd {
 	}
 	m.terms[t.info.ID] = t
 	m.termOwned[t.info.ID] = true
+	go m.pumpReplies(t)
 	if pending := m.termPend[t.info.ID]; len(pending) > 0 {
 		t.write(pending)
 		delete(m.termPend, t.info.ID)
+	}
+	if t.popup != paneTab {
+		m.forgetTermTab(t.info.ID)
 	}
 	switch t.popup {
 	case paneTab:
 		m.termTabs[t.info.WorkspaceID] = append(m.termTabs[t.info.WorkspaceID], t.info.ID)
 		m.openTermTab(t.info.ID)
 	default:
-		m.panes[paneID{t.popup, t.info.Cwd}] = t
-		m.overlay, m.paneShown = ovPane, paneID{t.popup, t.info.Cwd}
+		key := paneID{t.popup, t.dir}
+		m.panes[key] = t
+		m.overlay, m.paneShown = ovPane, key
 		if m.focus == focusInput {
 			m.focus = focusList
 			m.input.Blur()
@@ -160,6 +166,40 @@ func (m *Model) adopt(t *daemonTerm, back string) tea.Cmd {
 	}
 	m.resizeTerms()
 	return nil
+}
+
+// forgetTermTab takes a terminal out of the tab bar. A pane's terminal is never
+// a tab, though the collection can list it before the create answer arrives.
+func (m *Model) forgetTermTab(id string) {
+	for ws, ids := range m.termTabs {
+		out := ids[:0]
+		for _, tid := range ids {
+			if tid != id {
+				out = append(out, tid)
+			}
+		}
+		m.termTabs[ws] = out
+	}
+}
+
+// pumpReplies sends the emulator's answers back to the program. A full-screen
+// program asks what the terminal is and waits, and an unread pipe would block the
+// emulator, taking the UI down with it.
+func (m *Model) pumpReplies(t *daemonTerm) {
+	br := m.br
+	if br == nil {
+		return
+	}
+	buf := make([]byte, 512)
+	for {
+		n, err := t.emu.Read(buf)
+		if n > 0 {
+			br.Notify("termInput", map[string]any{"termId": t.info.ID, "data": string(buf[:n])})
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // closeTerm kills a terminal and forgets it.
@@ -177,20 +217,12 @@ func (m *Model) closeTerm(id string) tea.Cmd {
 			delete(m.panes, key)
 		}
 	}
-	for ws, ids := range m.termTabs {
-		out := ids[:0]
-		for _, tid := range ids {
-			if tid != id {
-				out = append(out, tid)
-			}
-		}
-		m.termTabs[ws] = out
-	}
+	m.forgetTermTab(id)
 	if m.selTerm == id {
 		m.selTerm = ""
 		return m.selectLastChat() // the cmd kills the terminal too, so it has to go here
 	}
-	if p := m.panes[paneID{t.kind(), t.info.Cwd}]; p != nil && p.info.ID == id {
+	if p := m.panes[paneID{t.kind(), t.dir}]; p != nil && p.info.ID == id {
 		m.overlay = ovNone
 	}
 	return m.call("", "termKill", map[string]any{"termId": id})
@@ -278,15 +310,7 @@ func (m *Model) syncTerms(list []TermInfo) tea.Cmd {
 			continue
 		}
 		delete(m.terms, id)
-		for ws, ids := range m.termTabs {
-			out := ids[:0]
-			for _, tid := range ids {
-				if tid != id {
-					out = append(out, tid)
-				}
-			}
-			m.termTabs[ws] = out
-		}
+		m.forgetTermTab(id)
 		if m.selTerm == id {
 			m.selTerm = ""
 			m.selectLastChat()
