@@ -1,0 +1,327 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/vt"
+)
+
+// normalModel is the app as it sits after startup: no dialog, nothing typed.
+func normalModel() Model {
+	ta := textarea.New()
+	ta.SetHeight(1)
+	ta.Blur()
+	return Model{
+		input:    ta,
+		render:   NewRenderer(false),
+		timeline: &Timeline{},
+		vp:       viewport.New(80, 20),
+		prefs:    defaultConfig(),
+		state:    &uiState{Collapsed: map[string]bool{}},
+		wsViews:  map[string]*wsView{},
+		width:    120,
+		height:   40,
+	}
+}
+
+func runes(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+
+func key(k tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: k} }
+
+// A key on its own does nothing in the normal view; the prefix arms the next one.
+func TestPrefixArmsAndDispatches(t *testing.T) {
+	m := normalModel()
+	mm, _ := m.handleKey(runes("?"))
+	if got := mm.(Model); got.prefix || got.overlay != ovNone {
+		t.Fatalf("unprefixed ? : prefix=%v overlay=%v, want inert", got.prefix, got.overlay)
+	}
+
+	mm, _ = m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	if !m.prefix {
+		t.Fatal("ctrl+a should arm the prefix")
+	}
+	if !strings.Contains(m.viewFooter(), "PREFIX") {
+		t.Fatalf("footer does not show the prefix: %q", m.viewFooter())
+	}
+
+	mm, _ = m.handleKey(runes("?"))
+	m = mm.(Model)
+	if m.prefix {
+		t.Fatal("the key after the prefix should disarm it")
+	}
+	if m.overlay != ovHelp {
+		t.Fatalf("ctrl+a ? should open help, got overlay %v", m.overlay)
+	}
+}
+
+// esc and ctrl+c take back an armed prefix instead of running an action.
+func TestPrefixCancels(t *testing.T) {
+	for _, k := range []tea.KeyMsg{key(tea.KeyEsc), key(tea.KeyCtrlC)} {
+		m := normalModel()
+		m.prefix = true
+		mm, _ := m.handleKey(k)
+		got := mm.(Model)
+		if got.overlay != ovNone || got.prefix {
+			t.Fatalf("%v while armed: prefix=%v overlay=%v, want both clear", k, got.prefix, got.overlay)
+		}
+	}
+}
+
+// Text boxes, dialogs, panes and terminal tabs take plain keys: the prefix means
+// nothing there.
+func TestKeysAreRawWhereTheyBelong(t *testing.T) {
+	cases := []struct {
+		name string
+		m    Model
+		raw  bool
+	}{
+		{"list", normalModel(), false},
+		{"message box", func() Model { m := normalModel(); m.focus = focusInput; return m }(), true},
+		{"dialog", func() Model { m := normalModel(); m.overlay = ovHelp; return m }(), true},
+		{"pane", func() Model { m := normalModel(); m.overlay = ovPane; return m }(), true},
+		{"palette", func() Model {
+			m := normalModel()
+			m.palette, m.overlay = NewSessionPalette(&m), ovPalette
+			return m
+		}(), true},
+		{"terminal tab", func() Model {
+			m := normalModel()
+			m.selTerm = "t1"
+			m.terms = map[string]*daemonTerm{"t1": {info: TermInfo{ID: "t1"}, emu: vt.NewSafeEmulator(80, 24)}}
+			return m
+		}(), true},
+	}
+	for _, c := range cases {
+		if got := c.m.ownsKeys(); got != c.raw {
+			t.Errorf("%s: ownsKeys=%v, want %v", c.name, got, c.raw)
+		}
+		if c.name == "message box" { // the box itself is better tested where it is built
+			continue
+		}
+		mm, _ := c.m.handleKey(key(tea.KeyCtrlA))
+		if got := mm.(Model).prefix; got == c.raw {
+			t.Errorf("%s: prefix=%v after ctrl+a, want %v", c.name, got, !c.raw)
+		}
+	}
+}
+
+// A terminal tab passes the key on to its program instead of arming the prefix.
+func TestTerminalTabSwallowsThePrefix(t *testing.T) {
+	m := normalModel()
+	m.selTerm = "t1"
+	m.terms = map[string]*daemonTerm{"t1": {info: TermInfo{ID: "t1"}, emu: vt.NewSafeEmulator(80, 24)}}
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	got := mm.(Model)
+	if got.prefix || got.overlay != ovNone {
+		t.Fatalf("prefix=%v overlay=%v, want the key to stay with the program", got.prefix, got.overlay)
+	}
+}
+
+// ctrl+c quits even unarmed, so the app is never a keystroke away from nothing.
+func TestCtrlCQuitsUnarmed(t *testing.T) {
+	m := normalModel()
+	mm, _ := m.handleKey(key(tea.KeyCtrlC))
+	if mm.(Model).overlay != ovConfirm {
+		t.Fatal("ctrl+c should ask before quitting")
+	}
+}
+
+func sessionModel() Model {
+	m := normalModel()
+	ws := func(id, title string, when time.Time) *wsView {
+		w := &wsView{ws: &Workspace{ID: id, Title: &title, ProjectDisplayName: title}}
+		w.activity = when
+		m.wsViews[id] = w
+		return w
+	}
+	now := time.Now()
+	cur := ws("ws-1", "paseo-tui", now)
+	cur.agents = []Agent{{ID: "a-1", Name: "fix the tab bar", Status: "running"}}
+	ws("ws-2", "glowstone", now.Add(-time.Hour))
+	m.selWS = "ws-1"
+	return m
+}
+
+// ctrl+a s opens a picker that lists workspaces and nothing else.
+func TestSessionPalette(t *testing.T) {
+	m := sessionModel()
+	p := NewSessionPalette(&m)
+	p.SetSize(m.width, m.height)
+	if !p.sessions {
+		t.Fatal("the session picker should say it is one")
+	}
+	for _, r := range p.rows {
+		if r.action != nil {
+			t.Fatalf("session picker lists an action: %q", r.action.title)
+		}
+		if r.agent != nil {
+			t.Fatalf("session picker lists an agent: %q", r.agent.title)
+		}
+	}
+	if len(p.rows) != 3 { // header + the two workspaces, the current one included
+		t.Fatalf("%d rows, want header + 2 sessions", len(p.rows))
+	}
+	if p.input.Placeholder == "" || !strings.Contains(p.box(m), "2 sessions") {
+		t.Fatalf("session wording missing: placeholder %q", p.input.Placeholder)
+	}
+	// the open workspace is marked, so the picker says where you already are
+	if !strings.Contains(p.box(m), "current") {
+		t.Fatal("the current session is not marked")
+	}
+}
+
+// Typing narrows the sessions the same way the command center does.
+func TestSessionPaletteFilters(t *testing.T) {
+	m := sessionModel()
+	p := NewSessionPalette(&m)
+	p.input.SetValue("glow")
+	p.filter()
+	if len(p.rows) != 2 { // header + one match
+		t.Fatalf("%d rows for %q, want header + 1 session", len(p.rows), "glow")
+	}
+	if got := p.rows[1].ws.title; got != "glowstone" {
+		t.Fatalf("matched %q, want glowstone", got)
+	}
+	p.input.SetValue("zzz")
+	p.filter()
+	if len(p.rows) != 0 {
+		t.Fatalf("%d rows for a query that matches nothing, want none", len(p.rows))
+	}
+	if !strings.Contains(p.box(m), "no matches") {
+		t.Fatal("an empty session picker does not say it found nothing")
+	}
+}
+
+// Enter on a session goes through the workspace selection path.
+func TestSessionPaletteSelection(t *testing.T) {
+	m := sessionModel()
+	p := NewSessionPalette(&m)
+	p.input.SetValue("glow")
+	p.filter()
+	done, pick, _ := p.Update(key(tea.KeyEnter))
+	if !done || pick == nil || pick.wsID != "ws-2" {
+		t.Fatalf("enter: done=%v pick=%+v, want ws-2", done, pick)
+	}
+}
+
+// ctrl+a s opens the session picker, and stop moved to ctrl+a X out of its way.
+func TestSessionKeyAndStopKey(t *testing.T) {
+	m := sessionModel()
+	m.agents = []Agent{{ID: "a-1", Name: "fix the tab bar", Status: "running"}}
+	m.selectedID = "a-1"
+
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(runes("s"))
+	if got := mm.(Model); got.overlay != ovPalette || got.palette == nil || !got.palette.sessions {
+		t.Fatalf("ctrl+a s: overlay=%v, want the session picker", got.overlay)
+	}
+
+	mm, _ = m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(runes("X"))
+	if got := mm.(Model); got.overlay != ovConfirm || got.conf == nil || !strings.Contains(got.conf.text, "Stop") {
+		t.Fatalf("ctrl+a X on a running agent: overlay=%v, want the stop question", got.overlay)
+	}
+	// x still denies what the agent waits on, and does nothing otherwise
+	mm, _ = m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(runes("x"))
+	m = mm.(Model)
+	if m.overlay != ovNone || m.prefix {
+		t.Fatalf("ctrl+a x with nothing waiting: overlay=%v prefix=%v", m.overlay, m.prefix)
+	}
+	// unprefixed, neither key does anything
+	for _, r := range []string{"X", "x"} {
+		mm, _ = m.handleKey(runes(r))
+		if got := mm.(Model); got.overlay != ovNone {
+			t.Fatalf("unprefixed %s opened %v", r, got.overlay)
+		}
+	}
+}
+
+// A state that never recorded a sidebar choice starts full-screen; one that did
+// keeps what the user picked.
+func TestSidebarStartsHidden(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+
+	if s := loadState("host"); !s.HideSidebar {
+		t.Fatal("a new state should hide the sidebar")
+	}
+
+	s := loadState("host")
+	s.HideSidebar = false
+	s.SidebarSet = true
+	saveState("host", s)
+	if got := loadState("host"); got.HideSidebar {
+		t.Fatal("a saved choice to show the sidebar was not kept")
+	}
+	if got := loadState("other"); !got.HideSidebar {
+		t.Fatal("another host should still start hidden")
+	}
+}
+
+// The toggle records that the choice was made, so the next start keeps it.
+func TestSidebarToggleIsRemembered(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+
+	m := normalModel()
+	m.state.HideSidebar = true
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(runes("b"))
+	m = mm.(Model)
+	if m.state.HideSidebar || !m.state.SidebarSet {
+		t.Fatalf("toggle: hidden=%v set=%v, want shown and remembered", m.state.HideSidebar, m.state.SidebarSet)
+	}
+	if got := loadState(m.hostKey); got.HideSidebar {
+		t.Fatal("the toggle was not saved")
+	}
+	_ = os.RemoveAll(dir)
+}
+
+// An unarmed esc clears a text selection. While the prefix is armed it only puts
+// the prefix away, so a selection survives a mistyped ctrl+a.
+func TestEscClearsSelectionOnlyWhenUnarmed(t *testing.T) {
+	m := normalModel()
+	m.sel = selection{active: true}
+
+	mm, _ := m.handleKey(key(tea.KeyEsc))
+	if got := mm.(Model); got.sel.active {
+		t.Fatal("unarmed esc did not clear the selection")
+	}
+
+	m = normalModel()
+	m.sel = selection{active: true}
+	m.prefix = true
+	mm, _ = m.handleKey(key(tea.KeyEsc))
+	got := mm.(Model)
+	if got.prefix || !got.sel.active {
+		t.Fatalf("armed esc: prefix=%v selection=%v, want the prefix gone and the selection kept", got.prefix, got.sel.active)
+	}
+}
+
+// The footer line can be turned off; the armed prefix still shows, on the bottom row.
+func TestPrefixShowsWithoutTheFooter(t *testing.T) {
+	m := normalModel()
+	m.prefs.General.KeyboardHints = false
+	m.prefix = true
+	if !strings.Contains(m.footerNotice(), "PREFIX") {
+		t.Fatalf("footerNotice without hints: %q", m.footerNotice())
+	}
+	if !strings.Contains(m.View(), "PREFIX") {
+		t.Fatal("the armed prefix is not drawn anywhere")
+	}
+}

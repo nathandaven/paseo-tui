@@ -91,6 +91,7 @@ type Model struct {
 	width, height int
 	focus         focus
 	overlay       overlay
+	prefix        bool // ctrl+a was pressed, so the next key names an action
 
 	// connection
 	local     bool
@@ -958,14 +959,14 @@ func (m Model) permBox(a Agent, w int) string {
 		if q.showsText() && len(q.Options) > 0 {
 			lines = append(lines, "  "+sMuted.Render(mark+"Other: your own answer"))
 		}
-		keys := sGreen.Render("enter answer") + sMuted.Render(" · ") + sRed.Render("x dismiss")
+		keys := sGreen.Render(keyPrefix+" enter answer") + sMuted.Render(" · ") + sRed.Render(keyPrefix+" x dismiss")
 		if len(qs) > 1 {
 			keys += sMuted.Render(fmt.Sprintf("   ·   all %d questions in one form", len(qs)))
 		}
 		lines = append(lines, keys)
 	} else {
 		lines = append(lines, sRed.Bold(true).Render("⚠ Permission: ")+sBold.Render(p.Name)+more,
-			truncate(firstLine(permissionSummary(p)), w-24)+"   "+sGreen.Render("enter review")+sMuted.Render(" · ")+sRed.Render("x deny"))
+			truncate(firstLine(permissionSummary(p)), w-24)+"   "+sGreen.Render(keyPrefix+" enter review")+sMuted.Render(" · ")+sRed.Render(keyPrefix+" x deny"))
 	}
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cRed).Width(w - 3).Render(strings.Join(lines, "\n"))
 }
@@ -1310,6 +1311,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress {
+			m.prefix = false // a click is a way out of an armed prefix too
+		}
 		if m.overlay == ovPane {
 			m.paneMouse(msg)
 			return m, nil
@@ -1383,7 +1387,43 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// keyPrefix arms the next key for a binding, like tmux: in the normal view a key
+// does nothing on its own, so typing is never mistaken for a command. Whatever
+// holds the keyboard outright takes plain keys instead.
+const keyPrefix = "ctrl+a"
+
+// ownsKeys reports whether the key belongs to what has the keyboard: a message
+// box, a dialog, a pane's program or a terminal tab.
+func (m Model) ownsKeys() bool {
+	return m.overlay != ovNone || m.focus == focusInput || m.selTerm != ""
+}
+
 func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if !m.ownsKeys() {
+		key := k.String()
+		switch {
+		case key == keyPrefix:
+			m.prefix = true
+			return m, nil
+		case m.prefix:
+			m.prefix = false
+			if key == "esc" || key == "ctrl+c" {
+				return m, nil
+			}
+			return m.handleAction(k)
+		case key == "ctrl+c":
+			return m.handleAction(k) // quit asks, so it stays one key away
+		case key == "esc" && m.sel.active:
+			m.sel = selection{} // putting a selection away needs no prefix
+			return m, nil
+		}
+		return m, nil
+	}
+	m.prefix = false
+	return m.handleAction(k)
+}
+
+func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == ovPane { // the pane's program gets every key
 		m.paneKey(k)
 		return m, nil
@@ -1473,7 +1513,7 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if pick != nil {
 				if pick.action != "" {
 					// actions are the same as their keyboard shortcut
-					return m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(pick.action)})
+					return m.handleAction(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(pick.action)})
 				}
 				if v := m.wsViews[pick.wsID]; v != nil {
 					m.revealWorkspace(v)
@@ -1514,7 +1554,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(append(loads, c)...)
 	}
 
-	// ctrl+n / ctrl+w open a new agent tab / close a subagent tab, from anywhere;
+	// ctrl+n / ctrl+w open a new agent tab / close a subagent tab, from anywhere in
+	// the main view (they need the prefix like every other action there);
 	// alt+↑/↓ (alt+k/j) scroll the details panel
 	switch k.String() {
 	case "alt+up", "alt+k":
@@ -1532,11 +1573,6 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+w":
 		return m, m.closeSubTab()
 	}
-	if k.String() == "esc" && m.sel.active && m.focus != focusInput {
-		m.sel = selection{}
-		return m, nil
-	}
-
 	// alt+1..9 jump straight to a tab, from anywhere
 	if ks := k.String(); len(ks) == 5 && strings.HasPrefix(ks, "alt+") && ks[4] >= '1' && ks[4] <= '9' {
 		if tabs := m.tabs(); int(ks[4]-'1') < len(tabs) {
@@ -1767,6 +1803,7 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "b", "ctrl+b":
 		m.state.HideSidebar = !m.state.HideSidebar
+		m.state.SidebarSet = true // an explicit choice survives the next start
 		saveState(m.hostKey, m.state)
 		m.layout()
 	case "enter", "i":
@@ -1825,13 +1862,15 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "w", "ctrl+w":
 		return m, m.closeSubTab()
 	case "s":
+		return m.openSessionPalette()
+	case "X":
 		if a != nil && m.selSub == nil {
 			if a.Status != "running" {
 				m.setStatus(agentLabel(*a)+" isn't running", true)
 				return m, nil
 			}
 			id := a.ID
-			return m.ask(confirmation{text: fmt.Sprintf("Stop %q?", agentLabel(*a)), again: "s", hint: "y stop · n cancel", yes: func() tea.Cmd {
+			return m.ask(confirmation{text: fmt.Sprintf("Stop %q?", agentLabel(*a)), again: "X", hint: "y stop · n cancel", yes: func() tea.Cmd {
 				return m.call("Stopped", "cancel", map[string]any{"agentId": id})
 			}})
 		}
@@ -1962,6 +2001,19 @@ func deleteAgent(m Model, a Agent) confirmation {
 		text: fmt.Sprintf("Permanently delete %q?\n\nIts chat history is gone for good; archiving keeps it restorable.", name),
 		yes:  func() tea.Cmd { return m.call("Deleted "+name, "delete", map[string]any{"agentId": id}) },
 	}
+}
+
+// openSessionPalette switches workspace the way tmux switches session: only
+// workspaces, no actions.
+func (m Model) openSessionPalette() (tea.Model, tea.Cmd) {
+	m.palette = NewSessionPalette(&m)
+	m.palette.SetSize(m.width, m.height)
+	m.overlay = ovPalette
+	if m.focus == focusInput {
+		m.focus = focusList
+		m.input.Blur()
+	}
+	return m, m.palette.Init()
 }
 
 func (m Model) openPalette() (tea.Model, tea.Cmd) {
@@ -2448,6 +2500,9 @@ func (m Model) bodyH() int {
 // footerNotice: what must be seen even without the footer line: the connection
 // state, the latest message (for 8 seconds), or an available update.
 func (m Model) footerNotice() string {
+	if m.prefix { // the next key goes to an action, which matters more than any notice
+		return sAccent.Bold(true).Render(" "+keyPrefix) + sGreen.Bold(true).Render(" PREFIX")
+	}
 	if m.status != "" && time.Since(m.statusT) < 8*time.Second {
 		st := sGreen
 		if m.isErr {
@@ -2457,7 +2512,7 @@ func (m Model) footerNotice() string {
 	}
 	switch {
 	case m.down:
-		return sRed.Render(" ● daemon unreachable") + sMuted.Render(" · "+m.hostKey+" · r retry")
+		return sRed.Render(" ● daemon unreachable") + sMuted.Render(" · "+m.hostKey+" · "+keyPrefix+" ctrl+r retry")
 	case m.loaded && (!m.connected || (m.connState != "" && m.connState != "connected")):
 		return sYellow.Render(" ● "+orDefault(m.connState, "connecting")+"…") + sMuted.Render(" · "+m.hostKey)
 	}
@@ -2473,22 +2528,28 @@ func (m Model) viewFooter() string {
 		keys = "enter send · alt+enter newline · ↑↓ history · ctrl+v image · esc done"
 	}
 	left := m.footerNotice()
-	if left == "" {
-		left = sMuted.Render(" " + keys)
+	if m.prefix {
+		left += sMuted.Render(" · the next key runs an action · esc cancels")
+	} else if left == "" {
+		if m.focus == focusInput {
+			left = sMuted.Render(" " + keys)
+		} else {
+			left = sAccent.Render(" "+keyPrefix) + sMuted.Render(" then "+keys)
+		}
 	}
 	// the one action that matters right now, on the right
 	right := ""
 	if a := m.current(); a != nil && m.selSub == nil {
 		switch {
 		case len(m.perms[a.ID]) > 0:
-			right = sGreen.Render("enter review") + sMuted.Render(" · ") + sRed.Render("x deny")
+			right = sGreen.Render(keyPrefix+" enter review") + sMuted.Render(" · ") + sRed.Render(keyPrefix+" x deny")
 			if _, _, ok := m.pendingQuestion(a.ID); ok {
-				right = sGreen.Render("enter answer") + sMuted.Render(" · ") + sRed.Render("x dismiss")
+				right = sGreen.Render(keyPrefix+" enter answer") + sMuted.Render(" · ") + sRed.Render(keyPrefix+" x dismiss")
 			}
 		case a.Status == "running":
-			right = sMuted.Render("s stop")
+			right = sMuted.Render(keyPrefix + " X stop")
 		case len(m.subagentsOf(a.ID)) > 0:
-			right = sMuted.Render("u subagents")
+			right = sMuted.Render(keyPrefix + " u subagents")
 		}
 		if right != "" && m.focus == focusInput {
 			right = sMuted.Render("esc, then ") + right
@@ -2505,7 +2566,7 @@ func (m Model) viewFooter() string {
 			if right != "" {
 				right += sMuted.Render(" · ")
 			}
-			right += sAccent.Render(paneKeys[p.popup]) + sMuted.Render(" "+p.info.Name)
+			right += sAccent.Render(keyPrefix+" "+paneKeys[p.popup]) + sMuted.Render(" "+p.info.Name)
 		}
 		if elsewhere > 0 {
 			if right != "" {
@@ -2526,15 +2587,15 @@ func (m Model) viewMain(h int) string {
 	v := m.wsViews[m.selWS]
 	a := m.current()
 	if v == nil {
-		msg := sMuted.Render("Select a workspace (p to search), or press n to start an agent.")
+		msg := sMuted.Render("Select a workspace (" + keyPrefix + " p to search), or " + keyPrefix + " n to start an agent.")
 		if !m.loaded {
 			msg = m.spin.View() + sMuted.Render(" connecting to "+m.hostKey+"…")
 		} else if m.down {
 			msg = sRed.Render("Cannot reach the Paseo daemon.") + "\n\n" + sMuted.Render(truncate(m.downMsg, w-8))
 			if m.downCode == "DAEMON_NOT_RUNNING" && m.local {
-				msg += "\n\n" + sBold.Render("Press S to start it.")
+				msg += "\n\n" + sBold.Render("Press "+keyPrefix+" S to start it.")
 			} else {
-				msg += "\n\n" + sMuted.Render("Press ctrl+r to retry.")
+				msg += "\n\n" + sMuted.Render("Press "+keyPrefix+" ctrl+r to retry.")
 			}
 		}
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, msg)
@@ -2549,7 +2610,7 @@ func (m Model) viewMain(h int) string {
 	}
 
 	if a == nil {
-		msg := sMuted.Render("No agents in this workspace yet.") + "\n\n" + sBold.Render("Press n to start one here.")
+		msg := sMuted.Render("No agents in this workspace yet.") + "\n\n" + sBold.Render("Press "+keyPrefix+" n to start one here.")
 		body := lipgloss.Place(w, max(1, h-m.headLines()), lipgloss.Center, lipgloss.Center, msg)
 		return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(head + "\n" + body)
 	}
@@ -2626,7 +2687,7 @@ func (m Model) composerStatus(a Agent, w int) string {
 	if !m.vp.AtBottom() {
 		pos := fmt.Sprintf("↓ %d%%", int(m.vp.ScrollPercent()*100))
 		if m.prefs.General.KeyboardHints {
-			pos += "  G to follow"
+			pos += "  " + keyPrefix + " G to follow"
 		}
 		right = append(right, sMuted.Render(pos))
 	}
@@ -2765,7 +2826,7 @@ func (m Model) tabLayout(v *wsView, w int) (string, []tabSpan) {
 			return sMuted.Render(" no tabs"), nil
 		}
 		return sMuted.Render(" no tabs ") + sMuted.Foreground(cBorder).Render("─ ") + sMuted.Render("+ new ") +
-			sMuted.Foreground(cBorder).Render("ctrl+n"), nil
+			sMuted.Foreground(cBorder).Render(keyPrefix+" n"), nil
 	}
 	type tab struct {
 		s       string
@@ -2836,9 +2897,9 @@ func (m Model) tabLayout(v *wsView, w int) (string, []tabSpan) {
 		tabs = append(tabs, tab{s: body, w: lipgloss.Width(body), closeAt: closeAt, item: it})
 	}
 
-	newTab := sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render("ctrl+n")
+	newTab := sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render(keyPrefix+" n")
 	if tabs[selIdx].closeAt >= 0 {
-		newTab = sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render("ctrl+n · ctrl+w close")
+		newTab = sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render(keyPrefix+" n · "+keyPrefix+" ctrl+w close")
 	}
 	if !m.prefs.General.KeyboardHints {
 		newTab = ""
@@ -3021,7 +3082,7 @@ func (m *Model) clickMain(msg tea.MouseMsg) (bool, tea.Cmd) {
 	if msg.Y == statusY && len(m.subagentsOf(a.ID)) > 0 {
 		m.focus = focusList
 		m.input.Blur()
-		mm, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
+		mm, cmd := m.handleAction(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
 		*m = mm.(Model)
 		return true, cmd
 	}

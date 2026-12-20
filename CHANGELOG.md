@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- A `ctrl+a` prefix, as in tmux: press it, then a key, and every shortcut in the app follows it. A key on
+  its own now does nothing in the main view, so a stray letter can no longer archive an agent or stop one,
+  and a message box never fights the shortcuts. The footer names `ctrl+a` while it waits for a key and
+  shows `PREFIX` while one is armed, `esc` puts an armed prefix away, and `ctrl+c` still quits straight
+  away (it asks first). Message boxes, dialogs, the panes and terminal tabs keep plain keys, because they
+  own the keyboard while they are open.
+- `ctrl+a s` switches session, tmux style: a searchable picker of workspaces only, with the one you are in
+  marked. `ctrl+a p` is still the command center, with its agents and actions.
+
+### Changed
+
+- The sidebar starts hidden, so a workspace gets the whole window, and `ctrl+a b` shows it. A state that
+  never recorded a choice takes the new default, and once you toggle it that choice sticks.
+- Stopping the agent moved from `s` to `ctrl+a X`, out of the way of the session picker. `ctrl+a x` still
+  denies or dismisses whatever the agent waits on.
+
 ## [0.12.0] - 2026-11-30
 
 ### Added

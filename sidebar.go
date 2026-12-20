@@ -394,6 +394,7 @@ func ago(t time.Time) string {
 type uiState struct {
 	Collapsed     map[string]bool `json:"collapsed"`
 	HideSidebar   bool            `json:"hideSidebar"`
+	SidebarSet    bool            `json:"sidebarSet,omitempty"` // the choice in HideSidebar is the user's, not the default
 	GroupByStatus bool            `json:"groupByStatus"`
 	ShowDetails   bool            `json:"showDetails"`
 	SidebarWidth  int             `json:"sidebarWidth,omitempty"`
@@ -415,8 +416,10 @@ func statePath() string {
 	return filepath.Join(dir, "paseo-tui", "state.json")
 }
 
+// loadState reads what the UI remembered for a host. A state that never recorded
+// a sidebar choice gets the full-screen default: the pane gets the whole window.
 func loadState(host string) *uiState {
-	s := &uiState{Collapsed: map[string]bool{}}
+	s := &uiState{Collapsed: map[string]bool{}, HideSidebar: true}
 	b, err := os.ReadFile(statePath())
 	if err != nil {
 		return s
@@ -426,6 +429,9 @@ func loadState(host string) *uiState {
 		s = f[host]
 		if s.Collapsed == nil {
 			s.Collapsed = map[string]bool{}
+		}
+		if !s.SidebarSet {
+			s.HideSidebar = true
 		}
 	}
 	return s

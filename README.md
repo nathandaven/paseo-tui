@@ -195,9 +195,11 @@ The screenshots and the GIF show made-up demo data; `make screenshots` and `make
 
 ## Keyboard shortcuts
 
-Single keys, as in lazygit, k9s or tig: `j` / `k` (and the arrows) move through the sidebar, `J` / `K`
-scroll the transcript, and anything that stops or removes something asks first. Keys only act outside the
-message box: `esc` leaves it, `i` or `enter` goes back in.
+A prefix, as in tmux: press `ctrl+a`, then a key. On its own a key does nothing in the main view, so a
+stray letter never archives an agent or stops one. `esc` puts an armed prefix away and clears a text
+selection, `ctrl+c` quits while the main view has the keys (it asks first), and whatever holds the keyboard
+outright takes plain keys as typed: the message box, dialogs, the panes (`e`, `F`, `L`) and terminal tabs. Every key below comes after `ctrl+a` unless the
+row says otherwise. `ctrl+a b` toggles the sidebar, which starts hidden: the workspace gets the window.
 
 <details open>
 <summary><b>Navigate</b></summary>
@@ -210,7 +212,7 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `[` / `]` · `tab` · `1`…`9` | Previous / next agent tab, or jump to tab N (`alt+1…9` while writing) |
 | `h` / `l` · `←` / `→` · `space` · `z` | Collapse / expand a project · toggle · collapse all the others |
 | `o` | Group the sidebar by project or by status |
-| `b` · `d` | Hide or show the sidebar · the details panel |
+| `b` · `d` | Hide or show the sidebar (it starts hidden) · the details panel |
 | `<` `>` · `,` `.` | Resize the sidebar · the details panel (or drag the dividers) |
 
 </details>
@@ -225,12 +227,13 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `/clear` · `/new` · `/exit` · `/q` | Handled by paseo-tui, as in the desktop: `/exit` archives the agent; `/clear` archives it and opens a fresh one with the same setup |
 | `↑` / `↓` (in the composer) | Previous / next prompt from history |
 | `ctrl+v` | Paste an image from the clipboard (pasting or dropping an image path works too) |
-| `n` · `ctrl+n` | New agent in this workspace (a new tab) |
+| `n` | New agent in this workspace (a new tab) |
 | `N` | New workspace (project directory or worktree, branch, provider, model, thinking) |
 | `f` | Fork the agent: a new tab (or, via *Where*, a new workspace) with the same provider, model and mode that starts from its chat history |
 | `r` | Rename the agent (its tab) |
 | `m` | Agent settings: model, thinking level, mode, toggles such as Fast |
-| `s` | Stop the running agent (asks; `s` again or `y` confirms) |
+| `s` | Switch session: pick a workspace, the way `prefix s` picks a tmux session (the command center is `p`) |
+| `X` | Stop the running agent (asks; `X` again or `y` confirms) |
 | `enter` · `x` | A pending tool permission: review it (the full command; `y` allows, `n` denies, `esc` decides later) · deny it straight away |
 | `enter` · `x` | A pending question (e.g. Claude's AskUserQuestion): answer it in one scrollable form with every question, picking options or typing your own answer · dismiss it |
 | `u` | Subagents of this agent; open one as a `↳` tab (`w` or `ctrl+w` closes it) |
@@ -239,10 +242,10 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `H` | History, like the desktop's: every agent including archived ones, searchable; `enter` opens one, and restores it first (with its workspace or worktree) when archived |
 | `U` | Plan usage, like the desktop's: each provider account's session and weekly limits, when they reset and whether the pace runs out first, credits and balances (`r` refreshes) |
 | `c` | Settings: start-up view, default provider, model and thinking level for new agents, header (branch, PR, diff), model label, workspace numbers, thinking and tool output, scroll speed, keyboard hints, quit confirmation, terminal title, update check, light or dark, editor and file manager. Saved to `config.toml` on every change |
-| `e` | Open the workspace in your editor in a floating pane: `$VISUAL`, `$EDITOR`, else nvim or vim (`ctrl+\` hides it, `e` brings it back, quitting the editor closes it). GUI editors need their terminal mode, e.g. `VISUAL="emacs -nw"` |
-| `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `F` brings it back); without one, it lists the directory |
-| `L` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `L` brings it back, quitting lazygit closes it) |
-| `T` | A shell in the workspace's directory, as a terminal tab beside the agents (`ctrl+\` goes back to the chat, `ctrl+w` closes it) |
+| `e` | Open the workspace in your editor in a floating pane: `$VISUAL`, `$EDITOR`, else nvim or vim (`ctrl+\` hides it, `ctrl+a e` brings it back, quitting the editor closes it). GUI editors need their terminal mode, e.g. `VISUAL="emacs -nw"` |
+| `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `ctrl+a F` brings it back); without one, it lists the directory |
+| `L` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `ctrl+a L` brings it back, quitting lazygit closes it) |
+| `T` | A shell in the workspace's directory, as a terminal tab beside the agents, which takes plain keys. `ctrl+\` or `esc` at a shell prompt goes back to the chat, `ctrl+w` closes it |
 
 </details>
 
@@ -254,6 +257,7 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `J` / `K` · mouse wheel | Scroll the transcript (the wheel accelerates) |
 | `ctrl+d` / `ctrl+u` · `pgdn` / `pgup` | Scroll half a page · a page |
 | `g` / `G` | Top / bottom of the transcript (`G` follows new output) |
+| `esc` | Clear a dragged selection, with no prefix needed |
 | `t` | Show / hide thinking |
 | `v` | Verbose tool output: command output, and diffs and file contents with syntax highlighting |
 | `alt+j` / `alt+k` · `alt+↓` / `alt+↑` | Scroll the details panel |
@@ -261,7 +265,7 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `ctrl+t` | Light or dark theme (with `auto`, it also runs `tinter cycle`) |
 | `ctrl+r` · `S` | Reload / reconnect · start the local daemon |
 | `?` | All shortcuts |
-| `q` · `ctrl+c` | Quit (asks first; `y`, or the same key again, confirms) |
+| `q` | Quit. It asks first: `y`, `q` again or `ctrl+c` confirms, and `ctrl+c` quits without the prefix while the main view has the keys |
 
 </details>
 

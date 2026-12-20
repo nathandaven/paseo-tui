@@ -17,7 +17,13 @@ type helpSection struct {
 }
 
 var helpSections = []helpSection{
-	{"Navigate", [][2]string{
+	{"Prefix", [][2]string{
+		{"ctrl+a", "arms the next key: every key below, unless it says plain"},
+		{"esc", "puts an armed prefix away, and clears a text selection"},
+		{"ctrl+c", "quit while the main view has the keys (asks, and again confirms)"},
+		{"plain keys", "message box, dialogs, panes and terminal tabs take them as typed"},
+	}},
+	{"Navigate · ctrl+a", [][2]string{
 		{"p · ctrl+p · :", "command center: workspaces, agents, actions"},
 		{"j / k · ↑ / ↓", "move through projects and workspaces"},
 		{"home / end", "first / last row of the sidebar"},
@@ -29,13 +35,13 @@ var helpSections = []helpSection{
 		{"H", "history: all agents, archived ones too; enter restores"},
 		{"U", "plan usage: limits and credits per account; r refreshes"},
 	}},
-	{"Tabs", [][2]string{
+	{"Tabs · ctrl+a", [][2]string{
 		{"[ / ] · tab", "previous / next agent tab (shift+tab back)"},
 		{"1 … 9", "jump to tab N (alt+1 … 9 while writing)"},
 		{"u", "subagents; open one as a ↳ tab"},
 		{"w · ctrl+w", "close a subagent or terminal tab (or click its ×)"},
 	}},
-	{"Write", [][2]string{
+	{"Write · ctrl+a to start, then plain keys", [][2]string{
 		{"i", "write to the agent (alt+enter adds a line)"},
 		{"enter", "same, or review what the agent waits on; sends"},
 		{"/", "commands and skills of the agent"},
@@ -46,20 +52,21 @@ var helpSections = []helpSection{
 		{"backspace", "remove the last image (empty message box)"},
 		{"esc", "leave the message box"},
 	}},
-	{"Agents", [][2]string{
-		{"n · ctrl+n", "new agent in this workspace"},
+	{"Agents · ctrl+a", [][2]string{
+		{"n", "new agent in this workspace"},
 		{"N", "new workspace: project, worktree, branch, model"},
 		{"f", "fork into a new tab, with the chat history"},
 		{"r", "rename the agent (its tab)"},
 		{"m", "settings: model, thinking, mode, Fast"},
-		{"s", "stop the running agent (asks; s s stops)"},
+		{"s", "switch session: pick a workspace, tmux style"},
+		{"X", "stop the running agent (asks; X again stops)"},
 		{"enter · x", "review (y allow · n deny) · deny a permission"},
 		{"enter · x", "answer · dismiss a question"},
 		{"a", "archive or delete agent / workspace, remove project"},
 		{"delete", "delete the agent (asks; fn+delete on a Mac)"},
 		{"A", "show / hide archived agents"},
 	}},
-	{"Files", [][2]string{
+	{"Files · ctrl+a (a terminal tab takes plain keys)", [][2]string{
 		{"e", "the workspace in your editor, in a pane"},
 		{"F", "the workspace in a file manager, in a pane"},
 		{"L", "the workspace in lazygit, in a pane"},
@@ -67,13 +74,13 @@ var helpSections = []helpSection{
 		{"ctrl+\\ · esc", "hide a pane · leave a terminal tab (a shell prompt does nothing with esc)"},
 		{"ctrl+w", "close the terminal tab"},
 	}},
-	{"Transcript", [][2]string{
+	{"Transcript · ctrl+a", [][2]string{
 		{"J / K", "scroll"},
 		{"ctrl+d / u", "scroll half a page"},
 		{"pgdn / pgup", "scroll a page"},
 		{"g / G", "top / bottom (G follows new output)"},
 		{"t · v", "show thinking · verbose tool output"},
-		{"esc", "clear a text selection"},
+		{"esc", "clear a text selection (no prefix needed)"},
 	}},
 	{"Mouse", [][2]string{
 		{"click", "open a workspace or tab, fold a project"},
@@ -82,13 +89,13 @@ var helpSections = []helpSection{
 		{"drag", "select transcript text (copied on release)"},
 		{"wheel", "scroll (it accelerates)"},
 	}},
-	{"Layout", [][2]string{
+	{"Layout · ctrl+a", [][2]string{
 		{"b · d", "hide / show the sidebar (ctrl+b) · details panel"},
 		{"< > · , .", "resize the sidebar · details (or drag)"},
 		{"alt+j / k", "scroll the details panel (alt+↓ / ↑)"},
 	}},
-	{"App", [][2]string{
-		{"? · q", "this help · quit (asks; q q or ctrl+c quits)"},
+	{"App · ctrl+a", [][2]string{
+		{"? · q", "this help · quit (asks; q again or ctrl+c quits)"},
 		{"c", "settings (saved to config.toml; edits there apply live)"},
 		{"ctrl+t", "light / dark theme (runs tinter cycle, so every app follows)"},
 		{"ctrl+r", "reload / reconnect"},

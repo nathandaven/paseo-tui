@@ -368,7 +368,7 @@ func (r *Renderer) renderEntry(e *Entry) string {
 		if !r.ShowThk {
 			hint := ""
 			if r.Hints {
-				hint = ", t to show"
+				hint = ", " + keyPrefix + " t to show"
 			}
 			return sItalic.Render("  ∴ thinking… ") + sMuted.Render(fmt.Sprintf("(%d chars%s)", len(txt), hint))
 		}

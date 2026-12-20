@@ -305,7 +305,7 @@ func (m Model) trackLine(entries []subagentEntry, w int) string {
 		line += sMuted.Render(total)
 	}
 	if m.prefs.General.KeyboardHints {
-		line += sMuted.Render("  ·  u to open")
+		line += sMuted.Render("  ·  " + keyPrefix + " u to open")
 	}
 	return truncate(line, w)
 }

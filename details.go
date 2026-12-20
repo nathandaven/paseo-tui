@@ -119,7 +119,7 @@ func (m Model) viewDetailsLines() []string {
 		for _, p := range perms {
 			b = append(b, sRed.Bold(true).Render("! ")+truncate(p.Name+" "+sMuted.Render(permissionSummary(p)), inner-2))
 		}
-		b = append(b, sGreen.Render("enter review")+sMuted.Render(" · ")+sRed.Render("x deny"))
+		b = append(b, sGreen.Render(keyPrefix+" enter review")+sMuted.Render(" · ")+sRed.Render(keyPrefix+" x deny"))
 	}
 
 	// tasks (latest todo list in the transcript)
@@ -166,14 +166,14 @@ func (m Model) viewDetailsLines() []string {
 		for _, e := range subs[:min(6, len(subs))] {
 			b = append(b, m.bucketIcon(e.bucket(), "")+" "+truncate(e.label(), inner-2))
 		}
-		hint := " · u to open"
+		hint := " · " + keyPrefix + " u to open"
 		if !m.prefs.General.KeyboardHints {
 			hint = ""
 		}
 		if len(subs) > 6 {
 			b = append(b, sMuted.Render(fmt.Sprintf("+%d more", len(subs)-6)+hint))
 		} else if hint != "" {
-			b = append(b, sMuted.Render("u to open"))
+			b = append(b, sMuted.Render(keyPrefix+" u to open"))
 		}
 	}
 

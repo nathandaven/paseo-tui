@@ -16,14 +16,15 @@ import (
 // Palette is the floating quick switcher (p / ctrl+p), modelled on the desktop's
 // command center: workspaces (searching the agents inside them) and actions.
 type Palette struct {
-	input   textinput.Model
-	ws      []paletteWS
-	actions []paletteAction
-	rows    []paletteRow
-	sel     int
-	width   int
-	height  int
-	total   int
+	input    textinput.Model
+	ws       []paletteWS
+	actions  []paletteAction
+	rows     []paletteRow
+	sel      int
+	width    int
+	height   int
+	total    int
+	sessions bool // the session picker (C-a s): workspaces only, no actions
 }
 
 type paletteWS struct {
@@ -61,7 +62,24 @@ type palettePick struct {
 	wsID, agentID, action string
 }
 
+// NewSessionPalette is the tmux-style session switcher: the workspaces, nothing else.
+func NewSessionPalette(m *Model) *Palette {
+	p := newPalette(m)
+	p.sessions = true
+	p.input.Placeholder = "Switch to a session…"
+	p.filter()
+	return p
+}
+
 func NewPalette(m *Model) *Palette {
+	p := newPalette(m)
+	p.buildActions(m)
+	p.filter()
+	return p
+}
+
+// newPalette collects the workspaces for both palettes.
+func newPalette(m *Model) *Palette {
 	ti := textinput.New()
 	ti.Placeholder = "Search workspaces and agents, or type a command…"
 	ti.Prompt = "  "
@@ -98,7 +116,11 @@ func NewPalette(m *Model) *Palette {
 	}
 	sort.SliceStable(p.ws, func(i, j int) bool { return p.ws[i].when.After(p.ws[j].when) })
 	p.total = len(p.ws)
+	return p
+}
 
+// buildActions adds the command center's action rows.
+func (p *Palette) buildActions(m *Model) {
 	sidebar := "Hide sidebar"
 	if m.state.HideSidebar {
 		sidebar = "Show sidebar"
@@ -146,8 +168,6 @@ func NewPalette(m *Model) *Palette {
 	if m.down && m.local {
 		p.actions = append([]paletteAction{{"S", "Start local daemon", "S"}}, p.actions...)
 	}
-	p.filter()
-	return p
 }
 
 func (p *Palette) Init() tea.Cmd { return textinput.Blink }
@@ -209,6 +229,38 @@ func (p *Palette) Update(k tea.KeyMsg) (bool, *palettePick, tea.Cmd) {
 func (p *Palette) filter() {
 	q := strings.ToLower(strings.TrimSpace(p.input.Value()))
 	p.rows = p.rows[:0]
+
+	if p.sessions {
+		var rows []paletteRow
+		for i := range p.ws {
+			w := &p.ws[i]
+			if q == "" {
+				rows = append(rows, paletteRow{ws: w})
+				continue
+			}
+			if score, ok := fuzzyScore(q, w.hay); ok {
+				_, pos := fuzzyPositions(q, strings.ToLower(w.title))
+				rows = append(rows, paletteRow{ws: w, score: score, pos: pos})
+			}
+		}
+		if q != "" { // "recent first" is the empty query's order; a search ranks by match
+			sort.SliceStable(rows, func(i, j int) bool {
+				if rows[i].score != rows[j].score {
+					return rows[i].score > rows[j].score
+				}
+				return rows[i].ws.when.After(rows[j].ws.when)
+			})
+		}
+		if len(rows) > 0 {
+			p.rows = append(p.rows, paletteRow{header: "Sessions"})
+			p.rows = append(p.rows, rows...)
+		}
+		p.sel = 0
+		if !p.selectable(0) {
+			p.move(1)
+		}
+		return
+	}
 
 	if q == "" {
 		p.rows = append(p.rows, paletteRow{header: "Recent workspaces"})
@@ -316,6 +368,9 @@ func (p *Palette) rowLines(m Model, r paletteRow, sel bool, inner int) []string 
 	}
 	w := r.ws
 	when := sMuted.Render(ago(w.when))
+	if p.sessions && w.cur {
+		when = sAccent.Render("current")
+	}
 	title := truncate(w.title, inner-8-lipgloss.Width(when))
 	lines := []string{
 		rowSt.Render(rightAlign(mark+wsIcon(m, w)+" "+highlight(title, r.pos, base.Bold(sel)), when, inner)),
@@ -361,7 +416,15 @@ func (p *Palette) box(m Model) string {
 		lines = append(lines, "", sMuted.Render("  no matches"), "")
 	}
 	count := fmt.Sprintf("%d workspaces", p.total)
-	lines = append(lines, "", rightAlign(sMuted.Render("  ↑↓ move · enter open · esc close"), sMuted.Render(count), inner+1))
+	hint := "  ↑↓ move · enter open · esc close"
+	if p.sessions {
+		count = fmt.Sprintf("%d session%s", p.total, map[bool]string{true: "", false: "s"}[p.total == 1])
+		hint = "  ↑↓ move · enter switch · esc close"
+	}
+	if !p.sessions {
+		hint += " · keys after " + keyPrefix
+	}
+	lines = append(lines, "", rightAlign(sMuted.Render(hint), sMuted.Render(count), inner+1))
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).
 		Padding(0, 1).Width(w).Render(strings.Join(lines, "\n"))
 }
