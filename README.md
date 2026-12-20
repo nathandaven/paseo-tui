@@ -237,6 +237,7 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `c` | Settings: start-up view, default provider, model and thinking level for new agents, header (branch, PR, diff), model label, workspace numbers, thinking and tool output, scroll speed, keyboard hints, quit confirmation, terminal title, update check, light or dark, editor and file manager. Saved to `config.toml` on every change |
 | `e` | Open the workspace in your editor in a floating pane: `$VISUAL`, `$EDITOR`, else nvim or vim (`ctrl+\` hides it, `e` brings it back, quitting the editor closes it). GUI editors need their terminal mode, e.g. `VISUAL="emacs -nw"` |
 | `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `F` brings it back). Without one, opens the directory in Finder, Explorer or the Linux file manager |
+| `L` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `L` brings it back, quitting lazygit closes it) |
 
 </details>
 

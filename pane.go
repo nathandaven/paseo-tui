@@ -20,19 +20,21 @@ import (
 
 // Floating terminal panes: a program runs in a pseudo-terminal in the open
 // workspace's directory and is drawn in a box over the UI, while agents keep
-// updating behind it. e runs your editor, F a file manager. Every key goes to
-// the program; ctrl+\ hides the pane (the program keeps running and the same key
-// brings it back), and quitting the program closes it. Each workspace directory
-// has its own panes, so switching workspaces never shows another one's.
+// updating behind it. e runs your editor, F a file manager and L lazygit. Every
+// key goes to the program; ctrl+\ hides the pane (the program keeps running and
+// the same key brings it back), and quitting the program closes it. Each
+// workspace directory has its own panes, so switching workspaces never shows
+// another one's.
 
 type paneKind int
 
 const (
 	paneEditor paneKind = iota // e
 	paneFiles                  // F
+	paneGit                    // L, lazygit
 )
 
-var paneKeys = [...]string{paneEditor: "e", paneFiles: "F"}
+var paneKeys = [...]string{paneEditor: "e", paneFiles: "F", paneGit: "L"}
 
 // paneID identifies a pane: one of each kind per workspace directory.
 type paneID struct {
@@ -78,6 +80,12 @@ var filesManagers = []string{"ranger", "yazi", "lf", "nnn"}
 // paneCommand is the program for a pane: the one set in the settings, else the
 // first one installed.
 func paneCommand(kind paneKind, prefs *Config) ([]string, error) {
+	if kind == paneGit {
+		if argv := firstInstalled("lazygit"); argv != nil {
+			return argv, nil
+		}
+		return nil, errors.New("lazygit is not installed")
+	}
 	set := prefs.Tools.Editor
 	if kind == paneFiles {
 		set = prefs.Tools.FileManager

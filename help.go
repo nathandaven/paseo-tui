@@ -62,7 +62,8 @@ var helpSections = []helpSection{
 	{"Files", [][2]string{
 		{"e", "the workspace in your editor, in a pane"},
 		{"F", "the workspace in a file manager, in a pane"},
-		{"ctrl+\\", "hide the pane (e / F bring it back)"},
+		{"L", "the workspace in lazygit, in a pane"},
+		{"ctrl+\\", "hide the pane (e / F / L bring it back)"},
 	}},
 	{"Transcript", [][2]string{
 		{"J / K", "scroll"},

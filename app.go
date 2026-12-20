@@ -1770,6 +1770,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openPane(paneEditor)
 	case "F":
 		return m.openPane(paneFiles)
+	case "L":
+		return m.openPane(paneGit)
 	case "u":
 		if m.selectedID != "" {
 			parent := m.selectedID
