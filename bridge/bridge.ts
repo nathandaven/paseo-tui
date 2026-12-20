@@ -179,6 +179,9 @@ async function observeSubagents(c: Client): Promise<void> {
 // its screen back over the connection. That is why a remote host works: there is
 // no local pty anywhere in this file, only messages.
 const termStreams = new Map<string, { release: () => Promise<void> }>();
+// the terminals this process created. they close with it, so a pane never
+// outlives the TUI that opened it.
+const ownedTerms = new Set<string>();
 let releaseTerminals: (() => Promise<void>) | null = null;
 let termList: Json[] = [];
 let termTimer: NodeJS.Timeout | null = null;
@@ -380,6 +383,7 @@ async function handle(req: Json): Promise<unknown> {
             : undefined,
       })) as unknown as Json;
       if (r.error || !r.terminal) throw new Error(String(r.error ?? "could not create the terminal"));
+      ownedTerms.add(String(r.terminal.id));
       return r.terminal;
     }
     case "termSubscribe":
@@ -620,6 +624,12 @@ rl.on("line", (line) => {
 rl.on("close", () => {
   const done = () => process.exit(0);
   for (const stream of termStreams.values()) void stream.release().catch(() => {});
-  if (client) void client.close().finally(done);
-  else done();
+  const c = client;
+  if (!c) return done();
+  // the panes die with the TUI, whatever way it went
+  const kills = [...ownedTerms].map((id) => c.killTerminal(id).catch(() => {}));
+  void Promise.allSettled(kills)
+    .then(() => c.close())
+    .finally(done);
+  setTimeout(done, 3000);
 });
