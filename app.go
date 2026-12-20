@@ -26,6 +26,7 @@ type focus int
 const (
 	focusList focus = iota
 	focusInput
+	focusContent // the content itself: its keys scroll, they don't walk the tree
 )
 
 type overlay int
@@ -136,6 +137,7 @@ type Model struct {
 	selWS         string
 	title         string            // last terminal title sent
 	lastTab       map[string]string // workspace -> last focused agent tab
+	drafts        map[string]string // tab -> the text typed for it, not yet sent
 	cursor        int
 	rows          []row
 	state         *uiState
@@ -193,6 +195,22 @@ type Model struct {
 	cmdErr         map[string]string
 }
 
+// newComposer is the message input: one line that grows, no prompt and no sample
+// text, so an empty box is a bare cursor between its two rules.
+func newComposer() textarea.Model {
+	ta := textarea.New()
+	ta.ShowLineNumbers, ta.Prompt, ta.Placeholder = false, "", ""
+	ta.SetHeight(1)
+	ta.MaxHeight = composerMaxLines
+	ta.CharLimit = 0
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.FocusedStyle.Prompt = sAccent
+	ta.BlurredStyle.Prompt = sMuted
+	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
+	ta.Blur()
+	return ta
+}
+
 func NewModel(cfg BridgeConfig) Model {
 	prefs, err := loadConfig(configPath())
 	prefsErr := ""
@@ -205,18 +223,7 @@ func NewModel(cfg BridgeConfig) Model {
 	dark := themeDark(prefs, tinter)
 	applyTheme(dark)
 
-	ta := textarea.New()
-	ta.Placeholder = "Message the agent…"
-	ta.ShowLineNumbers = false
-	ta.Prompt = ""
-	ta.SetHeight(1)
-	ta.MaxHeight = composerMaxLines
-	ta.CharLimit = 0
-	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
-	ta.FocusedStyle.Prompt = sAccent
-	ta.BlurredStyle.Prompt = sMuted
-	ta.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
-	ta.Blur()
+	ta := newComposer()
 
 	sp := spinner.New()
 	sp.Spinner = spinner.MiniDot
@@ -234,6 +241,7 @@ func NewModel(cfg BridgeConfig) Model {
 		subs:       map[string]map[string]*ProviderSub{},
 		subTabs:    map[string][]tabItem{},
 		hist:       loadHistory(),
+		drafts:     map[string]string{},
 		modelCache: map[string][]ModelInfo{},
 		panes:      map[paneID]*daemonTerm{},
 		terms:      map[string]*daemonTerm{},
@@ -508,7 +516,6 @@ func (m *Model) markSeen() tea.Cmd {
 // watch points the transcript at the selected agent.
 func (m *Model) watch() tea.Cmd {
 	if a := m.agentByID(m.selectedID); a != nil {
-		m.input.Placeholder = "Message " + truncate(agentLabel(*a), 48) + "…"
 	}
 	m.timeline = NewTimeline()
 	m.render.Reset()
@@ -552,6 +559,24 @@ func (m *Model) attach(paths ...string) {
 
 func (m *Model) setStatus(s string, isErr bool) {
 	m.status, m.isErr, m.statusT = s, isErr, time.Now()
+}
+
+// onContent reports whether the content has the keyboard: always in the tmux
+// presentation, which has no tree on screen, or when it was focused on purpose.
+func (m Model) onContent() bool { return m.tmux() || m.focus == focusContent }
+
+// tmux is the tmux-like presentation: the sidebar is put away, so a single
+// status line on top and the content below it are all there is.
+func (m Model) tmux() bool { return m.state != nil && m.state.HideSidebar }
+
+// termOrigin is the screen cell where a terminal tab draws its first cell:
+// inside the frame in the sidebar presentation, right below the status line in
+// the tmux one.
+func (m Model) termOrigin() (int, int) {
+	if m.tmux() {
+		return m.sidebarW(), m.headLines()
+	}
+	return m.sidebarW() + 1, m.headLines() + 1
 }
 
 func (m *Model) sidebarW() int {
@@ -650,13 +675,42 @@ func (m *Model) currentKey() string {
 	return m.selectedID
 }
 
+// switchDraft parks the text typed for the tab you leave and brings back what you
+// typed for the one you open: a draft belongs to the tab that would send it.
+func (m *Model) switchDraft(from, to string) {
+	if m.drafts == nil {
+		m.drafts = map[string]string{}
+	}
+	if from != "" && from != to {
+		if v := m.input.Value(); v != "" {
+			m.drafts[from] = v
+		} else {
+			delete(m.drafts, from)
+		}
+	}
+	text := m.drafts[to]
+	if text == m.input.Value() {
+		return
+	}
+	m.input.SetHeight(composerMaxLines)
+	m.input.SetValue(text)
+	m.input.CursorEnd()
+	m.fitInput()
+}
+
 func (m *Model) selectTab(agentID string) tea.Cmd {
 	return m.selectItem(tabItem{agentID: agentID})
 }
 
 func (m *Model) selectItem(t tabItem) tea.Cmd {
+	from := m.currentKey()
 	if t.termID != "" {
+		m.switchDraft(from, t.key())
 		m.openTermTab(t.termID)
+		if m.focus == focusInput { // the shell takes every key, so the box steps back
+			m.focus = focusList
+			m.input.Blur()
+		}
 		return m.ensureTerm(m.terms[t.termID])
 	}
 	m.selTerm = ""
@@ -671,9 +725,15 @@ func (m *Model) selectItem(t tabItem) tea.Cmd {
 	} else {
 		m.selSub, m.selectedID = nil, t.agentID
 	}
-	if m.focus == focusInput && m.selSub != nil {
-		m.focus = focusList
-		m.input.Blur()
+	m.switchDraft(from, t.key())
+	if m.selSub != nil {
+		if m.focus == focusInput {
+			m.focus = focusList
+			m.input.Blur()
+		}
+	} else { // an agent tab has the keyboard, as a shell tab does
+		m.focus = focusInput
+		m.input.Focus()
 	}
 	return m.watch()
 }
@@ -826,19 +886,31 @@ func (m *Model) moveCursor(to int) tea.Cmd {
 }
 
 // step moves the cursor to the next selectable row (skipping section labels).
+// swapFocus moves the keyboard on: the tree, the content, the message box, and
+// round again. The tmux presentation has no tree, so it swaps content and box. A
+// shell takes every plain key, so there is nothing to swap while one is focused.
+func (m Model) swapFocus() (tea.Model, tea.Cmd) {
+	if m.selTerm != "" {
+		return m, nil
+	}
+	switch {
+	case m.focus == focusInput: // back to the content
+		m.focus = focusList
+		m.input.Blur()
+	case m.onContent(): // to the message box
+		if a := m.current(); a != nil && m.selSub == nil {
+			m.focus = focusInput
+			return m, m.input.Focus()
+		}
+	default: // the tree hands over to the content
+		m.focus = focusContent
+	}
+	return m, nil
+}
+
 func (m *Model) step(dir int) tea.Cmd {
 	for i := m.cursor + dir; i >= 0 && i < len(m.rows); i += dir {
 		if m.rows[i].selectable() {
-			return m.moveCursor(i)
-		}
-	}
-	return nil
-}
-
-// stepWorkspace jumps to the next workspace row (used when the sidebar is hidden).
-func (m *Model) stepWorkspace(dir int) tea.Cmd {
-	for i := m.cursor + dir; i >= 0 && i < len(m.rows); i += dir {
-		if m.rows[i].kind == rowWorkspace {
 			return m.moveCursor(i)
 		}
 	}
@@ -878,7 +950,7 @@ func (m *Model) setCollapsed(project string, v bool) {
 
 func (m *Model) layout() {
 	rightW := m.mainW()
-	m.input.SetWidth(rightW - 4) // inside the composer's border and padding
+	m.input.SetWidth(rightW - 1) // the rules run edge to edge; the text keeps the cursor's cell
 	vpH := m.bodyH() - m.headLines() /*header, tabs*/ - 1 /*status*/ - 2 /*box border*/ - m.input.Height() - m.permHeight() - m.attachHeight()
 	m.vp.Width = rightW - 1
 	m.vp.Height = max(3, vpH)
@@ -1215,7 +1287,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(msg.err.Error(), true)
 			return m, nil
 		}
-		return m, m.adopt(msg.term, msg.back)
+		return m, m.adopt(msg.term)
 
 	case forkContextMsg:
 		if f := m.form; f != nil && f.fork == msg.src {
@@ -1320,9 +1392,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.overlay == ovNone && m.selTerm != "" {
 			if t := m.terms[m.selTerm]; t != nil {
-				x, y := msg.X-m.sidebarW()-1, msg.Y-m.headLines()-1
+				ox, oy := m.termOrigin()
+				x, y := msg.X-ox, msg.Y-oy
 				if x >= 0 && x < m.mainW() && y >= 0 {
-					m.termMouse(t, m.sidebarW()+1, m.headLines()+1, msg)
+					m.termMouse(t, ox, oy, msg)
 					return m, nil
 				}
 			}
@@ -1392,61 +1465,194 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // holds the keyboard outright takes plain keys instead.
 const keyPrefix = "ctrl+a"
 
-// ownsKeys reports whether the key belongs to what has the keyboard: a message
-// box, a dialog, a pane's program or a terminal tab.
-func (m Model) ownsKeys() bool {
-	return m.overlay != ovNone || m.focus == focusInput || m.selTerm != ""
-}
-
 func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if !m.ownsKeys() {
-		key := k.String()
-		switch {
+	if m.overlay == ovPane {
+		// a pane's program gets every key but the prefix, so ctrl+a x can close it
+		switch key := k.String(); {
+		case m.prefix:
+			m.prefix = false
+			switch key {
+			case "esc", "ctrl+c":
+				return m, nil
+			case keyPrefix:
+				return m.literalPrefix(k)
+			}
+			return m.handleActionKey(k)
 		case key == keyPrefix:
 			m.prefix = true
 			return m, nil
-		case m.prefix:
-			m.prefix = false
-			if key == "esc" || key == "ctrl+c" {
-				return m, nil
-			}
-			return m.handleAction(k)
-		case key == "ctrl+c":
-			return m.handleAction(k) // quit asks, so it stays one key away
-		case key == "esc" && m.sel.active:
-			m.sel = selection{} // putting a selection away needs no prefix
-			return m, nil
 		}
-		return m, nil
-	}
-	m.prefix = false
-	return m.handleAction(k)
-}
-
-func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.overlay == ovPane { // the pane's program gets every key
 		m.paneKey(k)
 		return m, nil
 	}
-	if m.selTerm != "" && m.overlay == ovNone { // so does a focused terminal tab
-		t := m.terms[m.selTerm]
-		switch k.String() {
-		case "ctrl+w":
-			return m, m.closeTerm(m.selTerm)
-		case "ctrl+\\":
-			return m, m.leaveTermTab()
-		case "esc":
-			// a shell prompt does nothing with esc, so it steps back to the list.
-			// in vim or lazygit it belongs to the program.
-			if t != nil && !t.altScreen() {
-				return m, m.leaveTermTab()
-			}
+	if m.overlay != ovNone { // a dialog owns its keys
+		m.prefix = false // and nothing inherits an armed prefix
+		return m.handleAction(k)
+	}
+	switch key := k.String(); {
+	case m.prefix:
+		m.prefix = false
+		switch key {
+		case "esc", "ctrl+c":
+			return m, nil
+		case keyPrefix: // twice: whatever has the keyboard gets a literal one
+			return m.literalPrefix(k)
 		}
-		if t != nil {
-			m.sendKey(t, k)
+		return m.handleActionKey(k)
+	case key == keyPrefix:
+		m.prefix = true
+		return m, nil
+	}
+	if m.focus == focusInput { // the message box types
+		return m.handleAction(k)
+	}
+	if t := m.terms[m.selTerm]; m.selTerm != "" && t != nil {
+		// every plain key is the program's, esc included: a shell uses it to end
+		// a search or a completer, and vim to leave insert mode
+		m.sendKey(t, k)
+		return m, nil
+	}
+	// Moving around is not an action: the arrows and the vi keys reach the
+	// transcript or the tree without the prefix. Everything else waits for it.
+	switch k.String() {
+	case "up", "down", "left", "right", "j", "k", "h", "l", "home", "end", "pgup", "pgdown":
+		return m.handleAction(k)
+	case "ctrl+c":
+		return m.handleAction(k)
+	case "esc":
+		if m.sel.active {
+			m.sel = selection{}
+		}
+	}
+	return m, nil
+}
+
+// composerKey is the message box at the keyboard: typing, history, sending.
+// A prefixed key never comes here, so ctrl+a never edits or sends a draft.
+func (m Model) composerKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.slash != nil {
+		if used, cmd := m.slashKey(k); used {
+			return m, cmd
+		}
+	}
+	if k.String() == "enter" && len(m.attachments) == 0 {
+		if c := clientCommand(m.input.Value()); c != nil { // /clear, /exit: never sent to the agent
+			return m, m.runClientCommand(*c)
+		}
+	}
+	if k.Paste {
+		if paths := imagePathsIn(string(k.Runes)); len(paths) > 0 {
+			m.attach(paths...)
 			return m, nil
 		}
 	}
+	switch k.String() {
+	case "ctrl+v":
+		return m, readClipboardImage
+	case "up":
+		if m.input.Line() == 0 {
+			var prompts []string
+			for _, e := range m.timeline.Entries {
+				if e.Kind == "user" {
+					prompts = append(prompts, e.Text)
+				}
+			}
+			if text, ok := m.hist.older(m.input.Value(), prompts); ok {
+				m.input.SetHeight(composerMaxLines)
+				m.input.SetValue(text)
+				m.fitInput()
+				m.input.CursorStart()
+				for m.input.Line() > 0 {
+					m.input.CursorUp()
+				}
+			}
+			return m, nil
+		}
+	case "down":
+		if m.input.Line() >= m.input.LineCount()-1 {
+			if text, ok := m.hist.newer(); ok {
+				m.input.SetHeight(composerMaxLines)
+				m.input.SetValue(text)
+				m.fitInput()
+			}
+			return m, nil
+		}
+	case "backspace":
+		if m.input.Value() == "" && len(m.attachments) > 0 {
+			m.attachments = m.attachments[:len(m.attachments)-1]
+			m.layout()
+			return m, nil
+		}
+	case "tab":
+		return m, m.cycleTab(1)
+	case "shift+tab":
+		return m, m.cycleTab(-1)
+	case "esc":
+		m.focus, m.slash = focusList, nil
+		m.input.Blur()
+		m.hist.reset()
+		return m, nil
+	case "enter":
+		text := strings.TrimSpace(m.input.Value())
+		a := m.current()
+		if (text == "" && len(m.attachments) == 0) || a == nil {
+			return m, nil
+		}
+		fields := map[string]any{"agentId": a.ID, "text": text}
+		if len(m.attachments) > 0 {
+			fields["images"] = m.attachments
+			m.attachments = nil
+			m.layout()
+		}
+		m.hist.add(text)
+		if m.drafts != nil {
+			delete(m.drafts, m.currentKey())
+		}
+		m.input.Reset()
+		m.fitInput()
+		m.follow = true
+		m.setStatus("Sending…", false)
+		return m, m.call("Sent", "send", fields)
+	case "pgup", "pgdown", "ctrl+u", "ctrl+d":
+		return m.scroll(k.String())
+	case "ctrl+p":
+		return m.openPalette()
+	}
+	var c tea.Cmd
+	m.input.SetHeight(composerMaxLines) // edit at full height so the box never scrolls when it fits
+	m.input, c = m.input.Update(k)
+	m.fitInput()
+	cmd := m.refreshSlash()
+	return m, tea.Batch(c, cmd)
+}
+
+// literalPrefix is what a second ctrl+a does: the key readline and vim expect,
+// handed to whatever has the keyboard.
+func (m Model) literalPrefix(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.overlay == ovPane {
+		m.paneKey(k)
+		return m, nil
+	}
+	if t := m.terms[m.selTerm]; t != nil {
+		m.sendKey(t, k)
+		return m, nil
+	}
+	if m.focus == focusInput {
+		m.input.CursorStart() // readline's beginning of line
+	}
+	return m, nil
+}
+
+func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.dispatch(k, true)
+}
+
+// handleActionKey runs a key as a binding: the message box never sees it.
+func (m Model) handleActionKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.dispatch(k, false)
+}
+
+func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 	if k.String() == "ctrl+c" {
 		if m.overlay == ovConfirm && m.conf.quit { // a second ctrl+c confirms
 			m.shutdown()
@@ -1557,7 +1763,15 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// ctrl+n / ctrl+w open a new agent tab / close a subagent tab, from anywhere in
 	// the main view (they need the prefix like every other action there);
 	// alt+↑/↓ (alt+k/j) scroll the details panel
-	switch k.String() {
+	switch ks := k.String(); ks {
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		// the prefix reaches the tabs from a message box or a shell too
+		if tabs := m.tabs(); int(ks[0]-'1') < len(tabs) {
+			return m, m.selectItem(tabs[ks[0]-'1'])
+		}
+		return m, nil
+	case "ctrl+o":
+		return m.swapFocus()
 	case "alt+up", "alt+k":
 		if m.detailsW() > 0 {
 			m.scrollDetails(-3)
@@ -1571,7 +1785,9 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+n":
 		return m.openNewForm()
 	case "ctrl+w":
-		return m, m.closeSubTab()
+		if it, ok := m.currentTab(); ok {
+			return m, m.closeTab(it)
+		}
 	}
 	// alt+1..9 jump straight to a tab, from anywhere
 	if ks := k.String(); len(ks) == 5 && strings.HasPrefix(ks, "alt+") && ks[4] >= '1' && ks[4] <= '9' {
@@ -1581,98 +1797,8 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.focus == focusInput {
-		if m.slash != nil {
-			if used, cmd := m.slashKey(k); used {
-				return m, cmd
-			}
-		}
-		if k.String() == "enter" && len(m.attachments) == 0 {
-			if c := clientCommand(m.input.Value()); c != nil { // /clear, /exit: never sent to the agent
-				return m, m.runClientCommand(*c)
-			}
-		}
-		if k.Paste {
-			if paths := imagePathsIn(string(k.Runes)); len(paths) > 0 {
-				m.attach(paths...)
-				return m, nil
-			}
-		}
-		switch k.String() {
-		case "ctrl+v":
-			return m, readClipboardImage
-		case "up":
-			if m.input.Line() == 0 {
-				var prompts []string
-				for _, e := range m.timeline.Entries {
-					if e.Kind == "user" {
-						prompts = append(prompts, e.Text)
-					}
-				}
-				if text, ok := m.hist.older(m.input.Value(), prompts); ok {
-					m.input.SetHeight(composerMaxLines)
-					m.input.SetValue(text)
-					m.fitInput()
-					m.input.CursorStart()
-					for m.input.Line() > 0 {
-						m.input.CursorUp()
-					}
-				}
-				return m, nil
-			}
-		case "down":
-			if m.input.Line() >= m.input.LineCount()-1 {
-				if text, ok := m.hist.newer(); ok {
-					m.input.SetHeight(composerMaxLines)
-					m.input.SetValue(text)
-					m.fitInput()
-				}
-				return m, nil
-			}
-		case "backspace":
-			if m.input.Value() == "" && len(m.attachments) > 0 {
-				m.attachments = m.attachments[:len(m.attachments)-1]
-				m.layout()
-				return m, nil
-			}
-		case "tab":
-			return m, m.cycleTab(1)
-		case "shift+tab":
-			return m, m.cycleTab(-1)
-		case "esc":
-			m.focus, m.slash = focusList, nil
-			m.input.Blur()
-			m.hist.reset()
-			return m, nil
-		case "enter":
-			text := strings.TrimSpace(m.input.Value())
-			a := m.current()
-			if (text == "" && len(m.attachments) == 0) || a == nil {
-				return m, nil
-			}
-			fields := map[string]any{"agentId": a.ID, "text": text}
-			if len(m.attachments) > 0 {
-				fields["images"] = m.attachments
-				m.attachments = nil
-				m.layout()
-			}
-			m.hist.add(text)
-			m.input.Reset()
-			m.fitInput()
-			m.follow = true
-			m.setStatus("Sending…", false)
-			return m, m.call("Sent", "send", fields)
-		case "pgup", "pgdown", "ctrl+u", "ctrl+d":
-			return m.scroll(k.String())
-		case "ctrl+p":
-			return m.openPalette()
-		}
-		var c tea.Cmd
-		m.input.SetHeight(composerMaxLines) // edit at full height so the box never scrolls when it fits
-		m.input, c = m.input.Update(k)
-		m.fitInput()
-		cmd := m.refreshSlash()
-		return m, tea.Batch(c, cmd)
+	if text && m.focus == focusInput {
+		return m.composerKey(k)
 	}
 
 	a := m.current()
@@ -1683,10 +1809,6 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.overlay, m.helpScroll = ovHelp, 0
 	case "p", "ctrl+p", ":":
 		return m.openPalette()
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		if tabs := m.tabs(); int(k.Runes[0]-'1') < len(tabs) {
-			return m, m.selectItem(tabs[k.Runes[0]-'1'])
-		}
 	case "/":
 		// write a slash command to the agent; without one, the command center
 		if a == nil || m.selSub != nil {
@@ -1703,18 +1825,24 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		cmd := tea.Batch(m.input.Focus(), m.refreshSlash())
 		return m, cmd
 	case "j", "down":
-		if m.state.HideSidebar {
-			return m, m.stepWorkspace(1)
+		if m.onContent() { // no tree to walk: the arrows move the content
+			return m.scroll("J")
 		}
 		return m, m.step(1)
 	case "k", "up":
-		if m.state.HideSidebar {
-			return m, m.stepWorkspace(-1)
+		if m.onContent() {
+			return m.scroll("K")
 		}
 		return m, m.step(-1)
 	case "home":
+		if m.onContent() {
+			return m.scroll("g")
+		}
 		return m, m.moveCursor(0)
 	case "end":
+		if m.onContent() {
+			return m.scroll("G")
+		}
 		return m, m.moveCursor(len(m.rows) - 1)
 	case "tab":
 		return m, m.cycleTab(1)
@@ -1729,6 +1857,9 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "{":
 		return m, m.stepTree(-1)
 	case "h", "left":
+		if m.onContent() { // there is no tree on screen to fold
+			return m, nil
+		}
 		if r := m.cursorRow(); r != nil {
 			key := r.key
 			if r.kind == rowWorkspace {
@@ -1744,6 +1875,9 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "l", "right":
+		if m.onContent() {
+			return m, nil
+		}
 		if r := m.cursorRow(); r != nil && r.kind == rowProject {
 			if m.state.Collapsed[r.key] {
 				m.setCollapsed(r.key, false)
@@ -1860,7 +1994,9 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.fetchSubagents(parent)
 		}
 	case "w", "ctrl+w":
-		return m, m.closeSubTab()
+		if it, ok := m.currentTab(); ok {
+			return m, m.closeTab(it)
+		}
 	case "s":
 		return m.openSessionPalette()
 	case "X":
@@ -1886,6 +2022,18 @@ func (m Model) handleAction(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.dismissQuestion(a.ID, p, qs)
 			}
 			return m, m.permit(a.ID, m.perms[a.ID][0], false)
+		}
+		// nothing is waiting on an answer, so x closes what is on screen, the
+		// way tmux's prefix x kills the pane it is in
+		if m.overlay == ovPane {
+			if p := m.panes[m.paneShown]; p != nil {
+				return m, m.closeTerm(p.info.ID)
+			}
+			m.overlay = ovNone
+			return m, nil
+		}
+		if it, ok := m.currentTab(); ok && (m.selTerm != "" || m.selSub != nil) {
+			return m, m.closeTab(it)
 		}
 	case "A":
 		m.showAll = !m.showAll
@@ -2491,6 +2639,9 @@ func (m Model) centerOver(screen, box string) string {
 
 // bodyH: the rows above the footer. The footer line goes away with the keyboard hints.
 func (m Model) bodyH() int {
+	if m.tmux() {
+		return m.height // the status line is the only chrome; no footer
+	}
 	if m.prefs.General.KeyboardHints {
 		return m.height - 1
 	}
@@ -2661,18 +2812,19 @@ func (m Model) viewMain(h int) string {
 		parts = append(parts, m.permBox(*a, w))
 	}
 
-	// one status line: what the agent is doing, and its subagents
-	parts = append(parts, m.composerStatus(*a, w))
+	parts = append(parts, m.composerBox(m.input.View(), w))
 	if att := m.viewAttachments(w); att != "" {
 		parts = append(parts, att)
 	}
-	parts = append(parts, m.composerBox(m.input.View(), w))
+	// the detail line under the input: what the agent is doing, its model, and
+	// what the keys there do
+	parts = append(parts, m.composerStatus(*a, w))
 
 	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(strings.Join(parts, "\n"))
 }
 
-// composerStatus is the line above the message box: activity on the left,
-// subagents and scroll position on the right.
+// composerStatus is the line under the message box: activity on the left, the
+// model, subagents and scroll position on the right.
 func (m Model) composerStatus(a Agent, w int) string {
 	left := ""
 	if a.Status == "running" && m.strandedAsk(a) {
@@ -2683,23 +2835,57 @@ func (m Model) composerStatus(a Agent, w int) string {
 	} else if len(m.perms[a.ID]) > 0 {
 		left = " " + sRed.Bold(true).Render("! waiting for permission")
 	}
-	var right []string
+	// right side parts, with what gives way first when the window is narrow: the
+	// model and the send hints are the last to go, since they say what Enter does
+	type part struct {
+		text string
+		drop int // higher goes first
+	}
+	var parts []part
+	if subs := m.subagentsOf(a.ID); len(subs) > 0 {
+		parts = append(parts, part{m.subagentSummary(subs), 3})
+	}
+	if m.tmux() { // no footer here: the field says what it does and what is answering
+		if b := m.modelBadge(); b != "" && m.prefs.Tabs.Model {
+			parts = append(parts, part{b, 2})
+		}
+		if m.focus == focusInput && m.prefs.General.KeyboardHints {
+			parts = append(parts, part{sMuted.Render("enter send · esc done"), 0})
+		}
+	}
 	if !m.vp.AtBottom() {
 		pos := fmt.Sprintf("↓ %d%%", int(m.vp.ScrollPercent()*100))
 		if m.prefs.General.KeyboardHints {
 			pos += "  " + keyPrefix + " G to follow"
 		}
-		right = append(right, sMuted.Render(pos))
+		parts = append(parts, part{sMuted.Render(pos), 1})
 	}
-	if subs := m.subagentsOf(a.ID); len(subs) > 0 {
-		right = append(right, m.subagentSummary(subs))
+	joined := func() string {
+		texts := make([]string, len(parts))
+		for i, p := range parts {
+			texts[i] = p.text
+		}
+		return strings.Join(texts, sMuted.Render("   "))
 	}
-	r := strings.Join(right, sMuted.Render("   "))
+	for len(parts) > 1 {
+		if lipgloss.Width(left)+lipgloss.Width(joined())+1 <= w {
+			break
+		}
+		worst := 0 // drop the least useful part that is left
+		for i, p := range parts {
+			if p.drop > parts[worst].drop {
+				worst = i
+			}
+		}
+		parts = append(parts[:worst], parts[worst+1:]...)
+	}
+	r := joined()
 	if r != "" {
 		r += " "
 	}
 	left = truncate(left, max(0, w-lipgloss.Width(r)-2))
-	return left + strings.Repeat(" ", max(1, w-lipgloss.Width(left)-lipgloss.Width(r))) + r
+	row := left + strings.Repeat(" ", max(1, w-lipgloss.Width(left)-lipgloss.Width(r))) + r
+	return ansi.Truncate(row, w, "")
 }
 
 // strandedAsk: an omp agent is waiting in its ask tool, but the daemon has no
@@ -2736,18 +2922,24 @@ func (m Model) subagentSummary(subs []subagentEntry) string {
 	return sAccent.Render("⧉ ") + strings.Join(segs, sMuted.Render(" · ")) + sMuted.Render(" of "+fmt.Sprint(len(subs)))
 }
 
-// composerBox draws the rounded frame around the message input.
+// composerBox is the message input between two rules that run the whole width.
+// There is no frame: the rules are the box, and focus shows in their colour and
+// in the detail line under them.
 func (m Model) composerBox(content string, w int) string {
-	border := cBorder
+	rule := strings.Repeat("─", w)
 	if m.focus == focusInput {
-		border = cAccent
+		rule = sAccent.Render(rule)
+	} else {
+		rule = sMuted.Foreground(cBorder).Render(rule)
 	}
-	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).
-		Padding(0, 1).Width(w - 2).Render(content)
+	return rule + "\n" + content + "\n" + rule
 }
 
 // headLines is how many lines the header (when shown) and the tab bar take.
 func (m Model) headLines() int {
+	if m.tmux() {
+		return 1 // the status line
+	}
 	if m.prefs.Header.Show {
 		return 2
 	}
@@ -2755,13 +2947,22 @@ func (m Model) headLines() int {
 }
 
 // viewHead is the header (project › workspace, branch, PR, diff, as set in the
-// settings) over the tab bar.
+// settings) over the tab bar. The tmux presentation folds both into one line.
 func (m Model) viewHead(v *wsView, w int) string {
 	tabBar := m.viewTabs(v, w)
-	h := m.prefs.Header
-	if !h.Show {
+	if m.tmux() {
 		return tabBar
 	}
+	if !m.prefs.Header.Show {
+		return tabBar
+	}
+	return truncate(" "+strings.Join(m.headMeta(v), "  "), w) + "\n" + tabBar
+}
+
+// headMeta is where you are and what state the workspace is in, most important
+// first, so a narrow window can drop the tail instead of wrapping.
+func (m Model) headMeta(v *wsView) []string {
+	h := m.prefs.Header
 	ws := v.ws
 	parts := []string{sMuted.Render(ws.ProjectName()+" ›") + " " + sBold.Render(v.title())}
 	if h.Branch {
@@ -2777,7 +2978,15 @@ func (m Model) viewHead(v *wsView, w int) string {
 	if d := ws.DiffStat; h.Diff && d != nil && (d.Additions > 0 || d.Deletions > 0) {
 		parts = append(parts, sGreen.Render(fmt.Sprintf("+%d", d.Additions))+" "+sRed.Render(fmt.Sprintf("−%d", d.Deletions)))
 	}
-	return truncate(" "+strings.Join(parts, "  "), w) + "\n" + tabBar
+	if a := m.current(); a != nil && m.selSub == nil {
+		switch a.Status {
+		case "running":
+			parts = append(parts, m.spin.View()+sYellow.Render(" running"))
+		case "error":
+			parts = append(parts, sRed.Render("error"))
+		}
+	}
+	return parts
 }
 
 // viewSubTab shows a provider subagent's transcript, read-only.
@@ -2800,7 +3009,7 @@ func (m Model) viewSubTab(ref subRef, parent *Agent, head string, w, h int) stri
 		meta += sMuted.Render(" · " + kind)
 	}
 	meta += sMuted.Render(" · of " + parentName)
-	note := sMuted.Render("Read-only subagent transcript · ctrl+w or × closes this tab")
+	note := sMuted.Render("Read-only subagent transcript · " + keyPrefix + " w or × closes this tab")
 	note += strings.Repeat("\n", max(0, m.input.Height()-1))
 	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(
 		strings.Join([]string{head, m.viewportView(), truncate(meta, w), m.composerBox(note, w)}, "\n"))
@@ -2819,7 +3028,134 @@ func (m Model) viewTabs(v *wsView, w int) string {
 	return line
 }
 
+// tabParts is what a tab is called and what state it is in, for either bar.
+func (m Model) tabParts(it tabItem, maxLabel int) (name string, b bucket, closable bool) {
+	switch {
+	case it.sub != nil:
+		closable = true
+		name = it.sub.SubID
+		if sub := m.subs[it.sub.ParentID][it.sub.SubID]; sub != nil {
+			b, name = sub.bucket(), sub.label()
+		}
+		name = "↳ " + truncate(name, maxLabel)
+	case it.termID != "":
+		closable, b, name = true, bDone, ">_ "+truncate(m.termName(it.termID), maxLabel)
+	case m.agentByID(it.agentID) != nil:
+		a := m.agentByID(it.agentID)
+		b, name = agentBucket(a.Snap), truncate(agentLabel(*a), maxLabel)
+		if childOf(*a) != "" {
+			closable = true
+			name = "↳ " + name
+		}
+	}
+	return name, b, closable
+}
+
+// statusLayout is tmux's status line: numbered tabs on the left, where you are
+// on the right, one row, no frames.
+func (m Model) statusLayout(v *wsView, w int) (string, []tabSpan) {
+	items := m.tabsOf(v.ws.ID)
+	cur := m.currentKey()
+	maxLabel := max(3, min(28, w/max(1, len(items))-6))
+	type tab struct {
+		s     string
+		w     int
+		item  tabItem
+		close int
+	}
+	var tabs []tab
+	selIdx := 0
+	for i, it := range items {
+		name, b, _ := m.tabParts(it, maxLabel)
+		icon := ""
+		switch {
+		case it.termID != "": // a shell has no state to report
+		case b == bDone:
+			icon = "✓"
+		default:
+			icon = ansi.Strip(m.bucketIcon(b, ""))
+		}
+		num := ""
+		if i < 9 {
+			num = fmt.Sprint(i+1) + ":"
+		}
+		label := num + name
+		if icon != "" {
+			label += " " + icon
+		}
+		st := lipgloss.NewStyle()
+		if it.key() == cur {
+			selIdx, st = i, sTabNow
+		}
+		tabs = append(tabs, tab{s: st.Render(label), w: lipgloss.Width(label), item: it, close: -1})
+	}
+
+	// the strip scrolls so the focused tab stays in view, and metadata takes
+	// whatever room is left, shedding its least useful parts first
+	budget := w
+	start := 0
+	for start < selIdx {
+		width := 0
+		for i := start; i <= selIdx && i < len(tabs); i++ {
+			width += tabs[i].w
+			if i > start {
+				width += 2
+			}
+		}
+		if width <= budget {
+			break
+		}
+		start++
+	}
+	line, col, spans := "", 0, []tabSpan{}
+	if start > 0 {
+		line, col = sMuted.Render("‹ "), 2
+	}
+	for i := start; i < len(tabs); i++ {
+		add := tabs[i].w
+		if i > start {
+			add += 2
+		}
+		if col+add > budget {
+			if col+2 <= budget { // room for the marker that says more are hidden
+				line += sMuted.Render(" ›")
+				col += 2
+			}
+			break
+		}
+		if i > start {
+			line += "  "
+			col += 2
+		}
+		spans = append(spans, tabSpan{start: col, end: col + tabs[i].w, closeAt: -1, item: tabs[i].item})
+		line += tabs[i].s
+		col += tabs[i].w
+	}
+	if meta := m.statusMeta(v, max(0, w-col-2)); meta != "" {
+		line += strings.Repeat(" ", max(1, w-col-lipgloss.Width(meta))) + meta
+	}
+	return ansi.Truncate(line, w, ""), spans
+}
+
+// statusMeta fits the workspace's identity into the room the tabs left.
+func (m Model) statusMeta(v *wsView, room int) string {
+	if v == nil || room < 8 {
+		return ""
+	}
+	parts := m.headMeta(v)
+	for len(parts) > 1 {
+		if line := strings.Join(parts, "  "); lipgloss.Width(line) <= room {
+			return line
+		}
+		parts = parts[:len(parts)-1]
+	}
+	return truncate(strings.Join(parts, "  "), room)
+}
+
 func (m Model) tabLayout(v *wsView, w int) (string, []tabSpan) {
+	if m.tmux() {
+		return m.statusLayout(v, w)
+	}
 	items := m.tabsOf(v.ws.ID)
 	if len(items) == 0 {
 		if !m.prefs.General.KeyboardHints {
@@ -2899,7 +3235,7 @@ func (m Model) tabLayout(v *wsView, w int) (string, []tabSpan) {
 
 	newTab := sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render(keyPrefix+" n")
 	if tabs[selIdx].closeAt >= 0 {
-		newTab = sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render(keyPrefix+" n · "+keyPrefix+" ctrl+w close")
+		newTab = sMuted.Render(" + new ") + sMuted.Foreground(cBorder).Render(keyPrefix+" n · "+keyPrefix+" w close")
 	}
 	if !m.prefs.General.KeyboardHints {
 		newTab = ""
@@ -2977,8 +3313,22 @@ func (m Model) modelBadge() string {
 	return sMuted.Render(model + " · " + strings.ToLower(thinking))
 }
 
+// currentTab is the tab the keyboard is on, if there is one.
+func (m *Model) currentTab() (tabItem, bool) {
+	switch {
+	case m.selTerm != "":
+		return tabItem{termID: m.selTerm}, true
+	case m.selSub != nil:
+		return tabItem{sub: m.selSub}, true
+	case m.selectedID != "":
+		return tabItem{agentID: m.selectedID}, true
+	}
+	return tabItem{}, false
+}
+
 // closeTab closes a subagent tab (focused or not); agent tabs can't be closed.
 func (m *Model) closeTab(t tabItem) tea.Cmd {
+	delete(m.drafts, t.key())
 	if t.termID != "" {
 		return m.closeTerm(t.termID)
 	}
@@ -3015,7 +3365,10 @@ func (m *Model) clickTab(msg tea.MouseMsg) (bool, tea.Cmd) {
 		}
 		return true, nil
 	}
-	// "+ new" at the end of the bar
+	// "+ new" at the end of the bar, when the bar draws one
+	if m.tmux() {
+		return true, nil
+	}
 	if msg.Button == tea.MouseButtonLeft && len(spans) > 0 && x > spans[len(spans)-1].end && x < spans[len(spans)-1].end+8 {
 		return true, func() tea.Msg { return openNewMsg{} }
 	}
@@ -3072,7 +3425,10 @@ func (m *Model) clickMain(msg tea.MouseMsg) (bool, tea.Cmd) {
 	if a == nil || m.selSub != nil {
 		return false, nil
 	}
-	boxTop := m.bodyH() - 2 - m.input.Height()
+	boxTop := m.bodyH() - m.input.Height()
+	if !m.tmux() {
+		boxTop -= 2 // the frame around the message box
+	}
 	if msg.Y >= boxTop && msg.Y < m.bodyH() {
 		m.sel = selection{}
 		m.focus = focusInput

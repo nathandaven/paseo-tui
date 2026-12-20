@@ -8,21 +8,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- A tmux-style presentation, which is how the app now starts. Instead of a header row, a tab bar and a
+  footer, there is one status line: numbered tabs on the left, project, branch, PR, diff and the agent's
+  state on the right, cut down rather than wrapped when the window is narrow. The tab you are in is bold
+  in the terminal's own green, the colour tmux paints it with. The transcript and the
+  shells get the rest of the window. The message input sits between two rules that run edge to edge, with
+  the activity, the model and the send hints on the line under it: no frame, no sample text, just the
+  cursor. `ctrl+a b` flips back to the sidebar presentation, with its tree and bottom bar.
+- `ctrl+a 1…9` reaches tabs from anywhere, a message box or a shell included, and `ctrl+a ctrl+o` moves the
+  keyboard on: the list, the content, the message box. A prefixed key is a binding wherever it is pressed,
+  so it never types into a draft or sends one.
 - A `ctrl+a` prefix, as in tmux: press it, then a key, and every shortcut in the app follows it. A key on
-  its own now does nothing in the main view, so a stray letter can no longer archive an agent or stop one,
-  and a message box never fights the shortcuts. The footer names `ctrl+a` while it waits for a key and
-  shows `PREFIX` while one is armed, `esc` puts an armed prefix away, and `ctrl+c` still quits straight
-  away (it asks first). Message boxes, dialogs, the panes and terminal tabs keep plain keys, because they
-  own the keyboard while they are open.
+  its own only moves around, so a stray letter can no longer archive an agent or stop one.
+- A draft belongs to its tab. Switching tabs brings back what you typed there, sending clears it, and a
+  closed tab takes its draft with it, so a message can no longer reach the wrong agent.
 - `ctrl+a s` switches session, tmux style: a searchable picker of workspaces only, with the one you are in
   marked. `ctrl+a p` is still the command center, with its agents and actions.
 
 ### Changed
 
-- The sidebar starts hidden, so a workspace gets the whole window, and `ctrl+a b` shows it. A state that
-  never recorded a choice takes the new default, and once you toggle it that choice sticks.
+- An agent tab holds the keyboard, the way a shell tab does: plain keys type into the field and `esc`
+  steps out to the tree. `ctrl+a` still reaches everything from there.
+- The prefix wins over whatever has the keyboard, so a tab or session binding works while a message box or
+  a shell is focused. Typing `ctrl+a` twice sends the one a program wanted, so readline keeps its
+  beginning-of-line key, and in the message box it goes to the start of the line. Dialogs take their keys
+  as typed, and a pane keeps every one but the prefix.
+- A terminal tab keeps every plain key, `esc` included: it no longer leaves the tab at a shell prompt.
+  `ctrl+a 1…9`, `ctrl+a tab` and `ctrl+a w` switch and close tabs, and a click works too.
+- With the sidebar away, or with the content focused, the arrows and `j` / `k` scroll the transcript instead
+  of walking a tree you cannot see, and `h` / `l` fold nothing. Moving around stays unprefixed in both
+  presentations.
+- The sidebar starts hidden, so a workspace gets the whole window. A state that never recorded a choice
+  takes the new default, and once you toggle it that choice sticks.
 - Stopping the agent moved from `s` to `ctrl+a X`, out of the way of the session picker. `ctrl+a x` still
-  denies or dismisses whatever the agent waits on.
+  denies or dismisses whatever the agent waits on, and now closes the pane, shell or subagent tab on
+  screen when nothing does, the way `prefix x` kills a tmux pane. A root agent tab stays: closing one
+  would archive a working agent, so `a` does that deliberately. A pane's program keeps every plain key,
+  `esc` included, and hands over only the prefix.
 
 ## [0.12.0] - 2026-11-30
 

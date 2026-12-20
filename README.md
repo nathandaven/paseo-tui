@@ -54,8 +54,9 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
   lf or nnn), `L` in lazygit, in a pane floating over the UI while agents keep streaming behind it.
 - **Terminals.** `T` opens a shell in the workspace as a tab beside the agents, and terminals the desktop
   opened appear there too. They run on the daemon, so the same keys reach a workspace on another machine
-  over ssh. They take the size of the box they are drawn in, and `ctrl+\` or `esc` at a shell prompt leaves
-  a terminal tab. Inside vim or lazygit those keys belong to the program.
+  over ssh. They take the size of the window they are drawn in and keep every plain key, `esc` included,
+  so a shell's completer and vim's insert mode behave. Tabs switch with `ctrl+a 1…9` and close with
+  `ctrl+a w`, even from inside one.
 - **Make it yours.** `c` opens the settings: what to show on start, the default provider, model and
   thinking level for new agents, the header, model labels, workspace numbers, keyboard hints, scroll
   speed and more. They're saved to `config.toml`, and edits to that file apply while the app runs.
@@ -195,11 +196,18 @@ The screenshots and the GIF show made-up demo data; `make screenshots` and `make
 
 ## Keyboard shortcuts
 
-A prefix, as in tmux: press `ctrl+a`, then a key. On its own a key does nothing in the main view, so a
-stray letter never archives an agent or stops one. `esc` puts an armed prefix away and clears a text
-selection, `ctrl+c` quits while the main view has the keys (it asks first), and whatever holds the keyboard
-outright takes plain keys as typed: the message box, dialogs, the panes (`e`, `F`, `L`) and terminal tabs. Every key below comes after `ctrl+a` unless the
-row says otherwise. `ctrl+a b` toggles the sidebar, which starts hidden: the workspace gets the window.
+A prefix, as in tmux: press `ctrl+a`, then a key. On its own a key only moves around. It can no longer
+archive an agent or stop one. `esc` puts an armed prefix away and clears a text selection, and `ctrl+c`
+quits while the main view has the keys (it asks first). Every key below comes after `ctrl+a` unless the row
+says otherwise. It works from the message box and from a shell too: a prefixed key is a binding there,
+never a character in a draft. An agent tab holds the keyboard the way a shell tab does, so plain keys type
+straight into the field; `esc` steps out, and `ctrl+o` moves around. Pressed twice, `ctrl+a` hands the key on to whatever has the keyboard.
+Readline keeps its beginning of line, and vim its last buffer. `ctrl+a b` flips between
+two presentations, and the app starts in the tmux one: a single status line with numbered tabs on the left
+and where you are on the right, no sidebar and no footer. The other keeps the sidebar tree and the bottom
+bar. Both put the message input between two rules that run the full width, with what the agent is doing,
+its model and its keys on the line below, so the field has no frame to lose itself in. A draft belongs to
+its tab: switching tabs brings back what you typed there, and sending clears it.
 
 <details open>
 <summary><b>Navigate</b></summary>
@@ -207,12 +215,13 @@ row says otherwise. `ctrl+a b` toggles the sidebar, which starts hidden: the wor
 | Key | Action |
 |---|---|
 | `p` · `ctrl+p` · `:` | Command center: workspaces, agents, actions |
-| `j` / `k` · `↓` / `↑` | Move through the sidebar (`home` / `end`: first / last row) |
+| `j` / `k` · `↓` / `↑` | Move through the sidebar (`home` / `end`: first / last row). With the sidebar away, or with `ctrl+o` on the content, they scroll the transcript instead |
 | `{` / `}` | Previous / next workspace in tree order (works with the sidebar hidden) |
-| `[` / `]` · `tab` · `1`…`9` | Previous / next agent tab, or jump to tab N (`alt+1…9` while writing) |
+| `[` / `]` · `tab` · `1`…`9` | Previous / next tab, or jump to tab N, from anywhere a message box or a shell included (`alt+1…9` too) |
 | `h` / `l` · `←` / `→` · `space` · `z` | Collapse / expand a project · toggle · collapse all the others |
 | `o` | Group the sidebar by project or by status |
-| `b` · `d` | Hide or show the sidebar (it starts hidden) · the details panel |
+| `b` · `d` | Sidebar presentation ⇄ tmux presentation · the details panel |
+| `ctrl+o` | Move the keyboard on: the list, the content, the message box. With the sidebar away it swaps the content and the box, and a focused shell takes every key, so there is nothing to swap |
 | `<` `>` · `,` `.` | Resize the sidebar · the details panel (or drag the dividers) |
 
 </details>
@@ -222,7 +231,7 @@ row says otherwise. `ctrl+a b` toggles the sidebar, which starts hidden: the wor
 
 | Key | Action |
 |---|---|
-| `i` · `enter` | Write to the focused agent (`enter` sends, `alt+enter` adds a newline, `esc` leaves). When the agent waits on you, `enter` opens that instead |
+| `i` · `enter` | Write to the focused agent (`enter` sends, `alt+enter` adds a newline, `esc` leaves). An agent tab already holds the keyboard, so this is only needed after stepping out. When the agent waits on you, `enter` opens that instead |
 | `/` | The agent's commands and skills, as in the desktop: `/` at the start of a message lists both, `/` later in a message lists skills. Type to filter, `↑` / `↓` choose, `tab` or `enter` inserts, `esc` closes |
 | `/clear` · `/new` · `/exit` · `/q` | Handled by paseo-tui, as in the desktop: `/exit` archives the agent; `/clear` archives it and opens a fresh one with the same setup |
 | `↑` / `↓` (in the composer) | Previous / next prompt from history |
@@ -234,9 +243,10 @@ row says otherwise. `ctrl+a b` toggles the sidebar, which starts hidden: the wor
 | `m` | Agent settings: model, thinking level, mode, toggles such as Fast |
 | `s` | Switch session: pick a workspace, the way `prefix s` picks a tmux session (the command center is `p`) |
 | `X` | Stop the running agent (asks; `X` again or `y` confirms) |
+| `x` | Deny or dismiss what the agent waits on. With nothing waiting, close the pane, shell or subagent tab on screen, as `prefix x` kills a tmux pane (a root agent tab stays; archive it with `a`) |
 | `enter` · `x` | A pending tool permission: review it (the full command; `y` allows, `n` denies, `esc` decides later) · deny it straight away |
 | `enter` · `x` | A pending question (e.g. Claude's AskUserQuestion): answer it in one scrollable form with every question, picking options or typing your own answer · dismiss it |
-| `u` | Subagents of this agent; open one as a `↳` tab (`w` or `ctrl+w` closes it) |
+| `u` | Subagents of this agent; open one as a `↳` tab (`w` closes it) |
 | `a` | Archive the agent or the workspace, delete the agent, or remove a project (always confirms) |
 | `delete` | Delete the agent permanently (asks; `fn+delete` on a Mac keyboard) |
 | `H` | History, like the desktop's: every agent including archived ones, searchable; `enter` opens one, and restores it first (with its workspace or worktree) when archived |
@@ -245,7 +255,7 @@ row says otherwise. `ctrl+a b` toggles the sidebar, which starts hidden: the wor
 | `e` | Open the workspace in your editor in a floating pane: `$VISUAL`, `$EDITOR`, else nvim or vim (`ctrl+\` hides it, `ctrl+a e` brings it back, quitting the editor closes it). GUI editors need their terminal mode, e.g. `VISUAL="emacs -nw"` |
 | `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `ctrl+a F` brings it back); without one, it lists the directory |
 | `L` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `ctrl+a L` brings it back, quitting lazygit closes it) |
-| `T` | A shell in the workspace's directory, as a terminal tab beside the agents, which takes plain keys. `ctrl+\` or `esc` at a shell prompt goes back to the chat, `ctrl+w` closes it |
+| `T` | A shell in the workspace's directory, as a terminal tab beside the agents. It keeps every plain key, `esc` included, so a shell's completer and vim's insert mode work. `1…9` or `tab` switch tabs and `w` closes one |
 
 </details>
 

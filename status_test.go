@@ -1,0 +1,591 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/vt"
+)
+
+// tmuxModel is a session with two agents and a shell, in the tmux presentation.
+func tmuxModel(w, h int) Model {
+	m := normalModel()
+	m.width, m.height = w, h
+	m.loaded, m.connected = true, true
+	m.state = &uiState{Collapsed: map[string]bool{}, HideSidebar: true, SidebarSet: true}
+
+	title := "keys: put the normal view behind a prefix"
+	ws := &Workspace{ID: "ws-1", ProjectDisplayName: "paseo-tui", Title: &title, WorkspaceDirectory: "/tmp/paseo-tui"}
+	v := &wsView{ws: ws}
+	v.agents = []Agent{
+		{ID: "a-1", Name: "fix the tab bar", Status: "running", UpdatedAt: time.Now()},
+		{ID: "a-2", Name: "session picker", Status: "idle", UpdatedAt: time.Now().Add(-time.Hour)},
+	}
+	m.wsViews["ws-1"] = v
+	m.agents = v.agents
+	m.selWS, m.selectedID = "ws-1", "a-1"
+
+	t := &daemonTerm{info: TermInfo{ID: "t1", Name: "zsh", WorkspaceID: "ws-1", Cwd: "/tmp/paseo-tui"}, emu: vt.NewSafeEmulator(80, 24)}
+	m.terms["t1"] = t
+	m.termTabs["ws-1"] = []string{"t1"}
+	m.layout() // as a resize would, so the viewport matches the window
+	return m
+}
+
+// The tmux presentation has one chrome row, and no footer.
+func TestStatusLineIsTheOnlyChrome(t *testing.T) {
+	m := tmuxModel(120, 30)
+	if got := m.headLines(); got != 1 {
+		t.Fatalf("headLines=%d in tmux mode, want 1", got)
+	}
+	if got := m.bodyH(); got != m.height {
+		t.Fatalf("bodyH=%d, want the whole window (%d) with no footer", got, m.height)
+	}
+	head := m.viewHead(m.wsViews["ws-1"], m.mainW())
+	if strings.Contains(head, "\n") {
+		t.Fatalf("the status line wrapped: %q", head)
+	}
+	for _, want := range []string{"1:fix the tab bar", "2:session picker", "3:>_ zsh", "paseo-tui"} {
+		if !strings.Contains(ansi.Strip(head), want) {
+			t.Errorf("status line is missing %q: %q", want, ansi.Strip(head))
+		}
+	}
+}
+
+// Whatever the window, the status line fits on one row and never wraps.
+func TestStatusLineFitsNarrowAndWide(t *testing.T) {
+	for _, w := range []int{24, 40, 80, 200} {
+		m := tmuxModel(w, 20)
+		line := m.viewHead(m.wsViews["ws-1"], m.mainW())
+		if n := ansi.StringWidth(line); n > w {
+			t.Errorf("width %d: status line is %d wide: %q", w, n, ansi.Strip(line))
+		}
+		if strings.Contains(line, "\n") {
+			t.Errorf("width %d: status line wrapped", w)
+		}
+		if w >= 80 && !strings.Contains(ansi.Strip(line), "1:") {
+			t.Errorf("width %d: no tabs in %q", w, ansi.Strip(line))
+		}
+	}
+}
+
+// The whole screen is the content plus that one row: no frame, no help footer.
+func TestTmuxViewFillsTheWindow(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {80, 24}, {200, 60}} {
+		w, h := size[0], size[1]
+		m := tmuxModel(w, h)
+		out := m.View()
+		if n := len(strings.Split(out, "\n")); n != h {
+			t.Fatalf("%dx%d: %d lines, want %d", w, h, n, h)
+		}
+		if n := strings.Count(out, "╭"); n != 0 {
+			t.Errorf("%dx%d: %d frames on screen, want none: the input has rules", w, h, n)
+		}
+		if strings.Contains(out, "p find") {
+			t.Errorf("%dx%d: the help footer is still drawn", w, h)
+		}
+	}
+}
+
+// The sidebar presentation keeps its tree and its footer.
+func TestExpandedViewKeepsTheFurniture(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.state.HideSidebar = false
+	out := m.View()
+	if !strings.Contains(out, "Workspaces") {
+		t.Error("the sidebar is missing from the expanded view")
+	}
+	if !strings.Contains(ansi.Strip(out), "p find") {
+		t.Error("the footer is missing from the expanded view")
+	}
+	if n := len(strings.Split(out, "\n")); n != m.height {
+		t.Fatalf("%d lines, want %d", n, m.height)
+	}
+}
+
+// A terminal takes the whole window below the status line, unframed and at the
+// size it says it is.
+func TestTmuxTerminalFillsTheBody(t *testing.T) {
+	m := tmuxModel(100, 30)
+	m.selTerm = "t1"
+	head := m.viewHead(m.wsViews["ws-1"], m.mainW())
+	out := m.termTabView(m.terms["t1"], head, m.mainW(), m.bodyH())
+	if strings.Contains(out, "╭") {
+		t.Fatal("the terminal kept its frame in tmux mode")
+	}
+	if n := len(strings.Split(out, "\n")); n != m.height {
+		t.Fatalf("%d lines, want %d", n, m.height)
+	}
+	wantW, wantH := m.mainW(), m.bodyH()-m.headLines()
+	if gotW, gotH := m.termTabSize(); gotW != max(2, wantW) || gotH != max(2, wantH) {
+		t.Fatalf("termTabSize=%dx%d, want %dx%d", gotW, gotH, wantW, wantH)
+	}
+	if ox, oy := m.termOrigin(); ox != 0 && m.sidebarW() == 0 || oy != 1 {
+		t.Fatalf("termOrigin=%d,%d, want the first row of the body", ox, oy)
+	}
+}
+
+// The message input is two rules edge to edge, with no frame and no side borders.
+func TestComposerIsTwoRules(t *testing.T) {
+	m := tmuxModel(80, 24)
+	w := m.mainW()
+	box := m.composerBox("hello", w)
+	lines := strings.Split(box, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("%d lines for one line of input, want 3", len(lines))
+	}
+	rule := strings.Repeat("─", w)
+	for _, i := range []int{0, 2} {
+		if got := ansi.Strip(lines[i]); got != rule {
+			t.Fatalf("line %d is not a rule: %q", i, got)
+		}
+	}
+	if got := ansi.Strip(lines[1]); got != "hello" {
+		t.Fatalf("the input line is %q, want the text alone", got)
+	}
+	for _, s := range []string{"╭", "╮", "╰", "╯", "│"} {
+		if strings.Contains(box, s) {
+			t.Fatalf("the input still draws %q", s)
+		}
+	}
+}
+
+// The detail line sits under the rules, not above them.
+func TestComposerDetailIsBelowTheInput(t *testing.T) {
+	m := tmuxModel(100, 24)
+	m.focus, m.prefs.Tabs.Model = focusInput, true
+	out := ansi.Strip(m.View())
+	lines := strings.Split(out, "\n")
+	rule, detail := -1, -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, strings.Repeat("─", m.mainW())) && rule < 0 {
+			rule = i
+		}
+		if strings.Contains(l, "enter send") {
+			detail = i
+		}
+	}
+	if rule < 0 || detail < 0 {
+		t.Fatalf("rule at %d, detail at %d, want both", rule, detail)
+	}
+	if detail < rule {
+		t.Fatalf("the detail line is at %d, above the rule at %d", detail, rule)
+	}
+	if m.modelBadge() != "" && !strings.Contains(lines[detail], ansi.Strip(m.modelBadge())) {
+		t.Fatalf("the model badge is not on the detail line: %q", lines[detail])
+	}
+}
+
+// No sample text in the input: an empty box is a rule, a cursor and a rule.
+func TestComposerHasNoPlaceholder(t *testing.T) {
+	m := tmuxModel(100, 24)
+	if m.input.Placeholder != "" {
+		t.Fatalf("placeholder=%q, want none", m.input.Placeholder)
+	}
+	box := ansi.Strip(m.composerBox(m.input.View(), m.mainW()))
+	body := strings.Split(box, "\n")[1]
+	if strings.IndexFunc(body, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' }) >= 0 {
+		t.Fatalf("the empty input shows %q, want nothing but the cursor", body)
+	}
+}
+
+// With no sidebar to walk, the arrows move the content instead of the tree.
+func TestArrowsScrollTheContentInTmuxMode(t *testing.T) {
+	m := tmuxModel(100, 20)
+	m.cursor = 0
+	mm, _ := m.handleAction(key(tea.KeyDown))
+	if got := mm.(Model); got.cursor != m.cursor {
+		t.Fatal("down moved the sidebar cursor in tmux mode")
+	}
+	// the same key walks the tree when the sidebar is out
+	m.state.HideSidebar = false
+	other := &wsView{ws: &Workspace{ID: "ws-9", ProjectDisplayName: "paseo-tui"}}
+	m.wsViews["ws-9"] = other
+	m.rebuildRows()
+	m.cursor = 0
+	mm, _ = m.handleAction(key(tea.KeyDown))
+	if got := mm.(Model); got.cursor == 0 {
+		t.Fatalf("down should still walk the sidebar when it is shown (rows: %d)", len(m.rows))
+	}
+}
+
+// ctrl+a ctrl+o moves the keyboard between the list and the message box.
+func TestFocusSwap(t *testing.T) {
+	m := tmuxModel(100, 20)
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(key(tea.KeyCtrlO))
+	m = mm.(Model)
+	if m.focus != focusInput {
+		t.Fatalf("focus=%v, want the message box", m.focus)
+	}
+	mm, _ = m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(key(tea.KeyCtrlO))
+	m = mm.(Model)
+	if m.focus != focusList {
+		t.Fatalf("focus=%v, want the list", m.focus)
+	}
+}
+
+// A shell keeps esc: it is not a way out of the tab any more.
+func TestEscBelongsToTheTerminal(t *testing.T) {
+	m := tmuxModel(100, 20)
+	m.selTerm = "t1"
+	mm, _ := m.handleKey(key(tea.KeyEsc))
+	got := mm.(Model)
+	if got.selTerm != "t1" {
+		t.Fatal("esc left the terminal tab")
+	}
+	for _, k := range []tea.KeyMsg{key(tea.KeyCtrlW), key(tea.KeyCtrlBackslash)} {
+		mm, _ = got.handleKey(k)
+		got = mm.(Model)
+		if got.selTerm != "t1" || got.terms["t1"] == nil {
+			t.Fatalf("%v closed or left the tab", k)
+		}
+	}
+}
+
+// A pick from the session picker lands in the workspace's content.
+func TestSessionPickLandsInTheContent(t *testing.T) {
+	m := tmuxModel(100, 20)
+	other := &wsView{ws: &Workspace{ID: "ws-2", ProjectDisplayName: "glowstone"}}
+	other.agents = []Agent{{ID: "b-1", Name: "remote shell"}}
+	m.wsViews["ws-2"] = other
+	m.agents = append(m.agents, other.agents...)
+
+	p := NewSessionPalette(&m)
+	p.SetSize(m.width, m.height)
+	p.input.SetValue("glowstone")
+	p.filter()
+	done, pick, _ := p.Update(key(tea.KeyEnter))
+	if !done || pick == nil {
+		t.Fatalf("enter on a session: done=%v pick=%+v", done, pick)
+	}
+	m.revealWorkspace(other)
+	m.selectWorkspace(pick.wsID, pick.agentID)
+	if m.selWS != "ws-2" || m.selectedID != "b-1" || m.selTerm != "" {
+		t.Fatalf("selWS=%q selectedID=%q selTerm=%q, want the new session's tab", m.selWS, m.selectedID, m.selTerm)
+	}
+}
+
+// The prefix reaches the tabs from the message box as well, without giving up
+// the keys the box is typing.
+func TestTabBindingFromTheComposer(t *testing.T) {
+	m := tmuxModel(100, 20)
+	m.focus = focusInput
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	if !m.prefix {
+		t.Fatal("ctrl+a was swallowed by the message box")
+	}
+	mm, _ = m.handleKey(runes("2"))
+	if got := mm.(Model); got.selectedID != "a-2" {
+		t.Fatalf("ctrl+a 2 from the message box: selectedID=%q, want a-2", got.selectedID)
+	}
+}
+
+// composerModel is the message box with a draft in it, as when you type.
+func composerModel(draft string) Model {
+	m := tmuxModel(120, 30)
+	m.hist = &promptHistory{}
+	m.focus = focusInput
+	m.input.Focus()
+	m.input.SetValue(draft)
+	return m
+}
+
+const draft = "half a thought"
+
+// A prefixed key is a binding even in the message box: it never edits the draft
+// and never sends it (a plain enter still does both).
+func TestPrefixedActionsBypassTheComposer(t *testing.T) {
+	cases := []struct {
+		key  string
+		name string
+		want func(m Model) bool
+	}{
+		{"s", "session picker", func(m Model) bool { return m.overlay == ovPalette && m.palette != nil && m.palette.sessions }},
+		{"p", "command center", func(m Model) bool { return m.overlay == ovPalette && m.palette != nil && !m.palette.sessions }},
+		{"?", "help", func(m Model) bool { return m.overlay == ovHelp }},
+		{"b", "sidebar toggle", func(m Model) bool { return !m.state.HideSidebar }},
+		{"w", "close tab", func(m Model) bool { return true }},
+		{"enter", "enter", func(m Model) bool { return m.status != "Sending…" }},
+	}
+	for _, c := range cases {
+		m := composerModel(draft)
+		mm, _ := m.handleKey(key(tea.KeyCtrlA))
+		m = mm.(Model)
+		mm, _ = m.handleKey(runes(c.key))
+		got := mm.(Model)
+		if !c.want(got) {
+			t.Errorf("ctrl+a %s did not run %s (overlay=%v)", c.key, c.name, got.overlay)
+		}
+		if got.input.Value() != draft {
+			t.Errorf("ctrl+a %s changed the draft to %q", c.key, got.input.Value())
+		}
+		if got.prefix {
+			t.Errorf("ctrl+a %s left the prefix armed", c.key)
+		}
+	}
+}
+
+// Enter on its own still sends: the fix must not take that away.
+func TestPlainEnterStillSends(t *testing.T) {
+	m := composerModel(draft)
+	m.br = nil
+	mm, _ := m.handleKey(key(tea.KeyEnter))
+	if got := mm.(Model); got.status != "Sending…" {
+		t.Fatalf("plain enter: status=%q, want a send", got.status)
+	}
+}
+
+// A second ctrl+a in the message box is readline's beginning of line.
+func TestDoublePrefixInTheComposerGoesToLineStart(t *testing.T) {
+	m := composerModel("hello")
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	if m.prefix {
+		t.Fatal("the second ctrl+a left the prefix armed")
+	}
+	mm, _ = m.handleKey(runes("X"))
+	if got := mm.(Model).input.Value(); got != "Xhello" {
+		t.Fatalf("value=%q, want the X inserted at the start of the line", got)
+	}
+}
+
+// Plain arrows scroll the content in tmux mode; they never walk a tree you
+// cannot see. In the sidebar presentation they still move the cursor.
+func TestArrowsArePlainOnTheContent(t *testing.T) {
+	m := tmuxModel(100, 20)
+	m.vp.SetContent(strings.Repeat("line of transcript\n", 40))
+	m.vp.GotoBottom()
+	mm, _ := m.handleKey(key(tea.KeyUp))
+	if got := mm.(Model); got.vp.AtBottom() {
+		t.Fatal("up did not scroll the transcript in tmux mode")
+	}
+	m = tmuxModel(100, 20)
+	m.state.HideSidebar = false
+	m.focus = focusContent
+	m.vp.SetContent(strings.Repeat("line of transcript\n", 40))
+	m.vp.GotoBottom()
+	mm, _ = m.handleKey(key(tea.KeyUp))
+	if got := mm.(Model); got.vp.AtBottom() {
+		t.Fatal("up did not scroll the transcript with the content focused")
+	}
+}
+
+// The status line never spills over, whatever the tabs and the window.
+func TestStatusLineNeverOverflows(t *testing.T) {
+	m := tmuxModel(200, 20)
+	v := m.wsViews["ws-1"]
+	for i := range 12 {
+		v.agents = append(v.agents, Agent{ID: fmt.Sprintf("a-x%d", i), Name: "a rather long tab label"})
+	}
+	m.agents = v.agents
+	for _, w := range []int{20, 33, 47, 60, 80, 100, 160} {
+		for _, sel := range []string{"a-1", v.agents[len(v.agents)-1].ID} {
+			m.width, m.selectedID = w, sel
+			line := m.viewHead(v, m.mainW())
+			if n := ansi.StringWidth(line); n > m.mainW() {
+				t.Errorf("width %d, tab %s: status line is %d wide: %q", w, sel, n, ansi.Strip(line))
+			}
+		}
+	}
+}
+
+// "+ new" is not drawn on the status line, so clicking where it would be must
+// not open the new-agent form.
+func TestStatusLineHasNoNewTabHotspot(t *testing.T) {
+	m := tmuxModel(120, 30)
+	_, spans := m.tabLayout(m.wsViews["ws-1"], m.mainW())
+	if len(spans) == 0 {
+		t.Fatal("no tabs on the status line")
+	}
+	after := spans[len(spans)-1].end + 2
+	clicked, cmd := m.clickTab(tea.MouseMsg{X: after, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if !clicked {
+		t.Fatal("the status line has no clickable tabs")
+	}
+	if cmd != nil {
+		t.Fatal("a click past the last tab opened something")
+	}
+}
+
+// ctrl+a x closes what is on screen, the way tmux kills the pane.
+func TestPrefixXClosesThePane(t *testing.T) {
+	m := tmuxModel(120, 30)
+	pane := &daemonTerm{info: TermInfo{ID: "p1", Name: "lazygit", WorkspaceID: "ws-1"}, dir: "/tmp/x", emu: vt.NewSafeEmulator(40, 20)}
+	m.terms["p1"] = pane
+	m.panes[paneID{paneGit, "/tmp/x"}] = pane
+	m.overlay, m.paneShown = ovPane, paneID{paneGit, "/tmp/x"}
+
+	// the pane's program keeps plain keys
+	if mm, _ := m.handleKey(runes("*")); mm.(Model).overlay != ovPane {
+		t.Fatal("a pane lost a plain key")
+	}
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	if !m.prefix {
+		t.Fatal("ctrl+a did not arm inside a pane")
+	}
+	mm, _ = m.handleKey(runes("x"))
+	m = mm.(Model)
+	if m.overlay == ovPane || m.panes[paneID{paneGit, "/tmp/x"}] != nil {
+		t.Fatal("ctrl+a x left the pane open")
+	}
+}
+
+// A dialog takes the keyboard, and an armed prefix does not survive into one.
+func TestDialogExpiresAnArmedPrefix(t *testing.T) {
+	m := normalModel()
+	m.prefix = true
+	m.overlay = ovHelp
+	mm, _ := m.handleKey(runes("j"))
+	if got := mm.(Model); got.prefix {
+		t.Fatal("the prefix was still armed after a dialog got the key")
+	}
+}
+
+// The keyboard goes round the three things a key can act on, and a shell, which
+// takes them itself, is not one of them.
+func TestFocusSwapCycles(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.state.HideSidebar = false // the sidebar presentation, with its tree
+	m.focus = focusList
+	if got := m.swapFocus1(); got != focusContent {
+		t.Fatalf("from the tree: focus=%v, want the content", got)
+	}
+	m.focus = focusContent
+	if got := m.swapFocus1(); got != focusInput {
+		t.Fatalf("from the content: focus=%v, want the message box", got)
+	}
+	m.focus = focusInput
+	if got := m.swapFocus1(); got != focusList {
+		t.Fatalf("from the box: focus=%v, want the tree", got)
+	}
+
+	// the tmux presentation has no tree, so it swaps the content and the box
+	tm := tmuxModel(100, 20)
+	if got := tm.swapFocus1(); got != focusInput {
+		t.Fatalf("tmux, from the content: focus=%v, want the message box", got)
+	}
+	tm.focus = focusInput
+	if got := tm.swapFocus1(); got != focusList {
+		t.Fatalf("tmux, from the box: focus=%v, want the content", got)
+	}
+
+	// a shell owns every key, so the swap leaves the keyboard alone
+	am := tmuxModel(120, 30)
+	am.focus = focusList
+	am.selTerm = "gone" // a terminal that is not in m.terms yet
+	if got := am.swapFocus1(); got != focusList {
+		t.Fatalf("with a shell focused: focus=%v, want it left alone", got)
+	}
+}
+
+// swapFocus1 runs the swap and reports the focus it leaves behind.
+func (m Model) swapFocus1() focus {
+	mm, _ := m.swapFocus()
+	return mm.(Model).focus
+}
+
+// Switching to a shell blurs the message box, because the shell keeps the keys;
+// switching to an agent tab leaves it focused, because the box is shared.
+func TestSwitchingTabsKeepsFocusHonest(t *testing.T) {
+	m := composerModel(draft)
+	term := &daemonTerm{info: TermInfo{ID: "t1", WorkspaceID: "ws-1"}, dir: "/tmp/x", emu: vt.NewSafeEmulator(40, 10)}
+	m.terms["t1"] = term
+	m.termTabs["ws-1"] = []string{"t1"}
+
+	m.selectItem(tabItem{termID: "t1"})
+	if m.focus == focusInput {
+		t.Fatal("a shell left the message box focused but invisible")
+	}
+	m.selectItem(tabItem{agentID: m.wsViews["ws-1"].agents[0].ID})
+	if m.focus != focusInput {
+		t.Fatal("an agent tab did not take the keyboard, the way a shell would")
+	}
+}
+
+// The line above the message box is one row: the hints give way, they never wrap.
+func TestComposerStatusLineStaysOneRow(t *testing.T) {
+	m := composerModel(draft)
+	m.prefs.Tabs.Model = true
+	a := *m.current()
+	for _, w := range []int{24, 31, 40, 52, 62, 80, 120, 200} {
+		line := m.composerStatus(a, w)
+		if n := ansi.StringWidth(line); n > w {
+			t.Errorf("width %d: status line is %d wide: %q", w, n, ansi.Strip(line))
+		}
+		if strings.Contains(ansi.Strip(line), "\n") {
+			t.Errorf("width %d: status line wrapped: %q", w, ansi.Strip(line))
+		}
+	}
+}
+
+// The arrows and vi keys are plain, but they must not fold a tree that is not on
+// screen: with the sidebar away they may scroll the content and nothing else.
+func TestPlainNavigationCannotReachAHiddenTree(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.rebuildRows()
+	if len(m.rows) < 2 {
+		t.Fatalf("rows=%d, want a tree to try to fold", len(m.rows))
+	}
+	m.cursor = 1
+	cursor, collapsed := m.cursor, fmt.Sprint(m.state.Collapsed)
+	for _, k := range []tea.KeyMsg{key(tea.KeyLeft), key(tea.KeyRight), runes("h"), runes("l")} {
+		mm, _ := m.handleKey(k)
+		got := mm.(Model)
+		if got.cursor != cursor {
+			t.Errorf("%v moved the cursor from %d to %d", k, cursor, got.cursor)
+		}
+		if fmt.Sprint(got.state.Collapsed) != collapsed {
+			t.Errorf("%v folded a project that is not on screen: %v", k, got.state.Collapsed)
+		}
+	}
+}
+
+// x closes what it can end safely: a pane, a shell, a subagent tab. A root agent
+// tab is left alone, because closing it would archive a working agent by accident.
+func TestPrefixXLeavesARootAgentTabAlone(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.selTerm = ""
+	m.selectedID = "a-1"
+	before := len(m.agents)
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, cmd := m.handleKey(runes("x"))
+	if got := mm.(Model); got.selectedID != "a-1" || len(got.agents) != before {
+		t.Fatalf("ctrl+a x closed a root agent tab: selected=%q agents=%d", got.selectedID, len(got.agents))
+	}
+	if cmd != nil {
+		t.Fatal("ctrl+a x ran something for a root agent tab")
+	}
+}
+
+// Switching from the box to a root agent tab keeps the box focused: the draft is
+// shared across an agent's tabs, so it survives the switch.
+func TestSwitchingToARootAgentKeepsTheBoxFocused(t *testing.T) {
+	m := composerModel(draft)
+	m.selectItem(tabItem{agentID: "a-2"})
+	if m.focus != focusInput {
+		t.Fatal("a root agent tab took the keyboard out of the box")
+	}
+	if got := m.input.Value(); got != "" {
+		t.Fatalf("value=%q, want the other tab's empty draft", got)
+	}
+	m.selectItem(tabItem{agentID: "a-1"})
+	if got := m.input.Value(); got != draft {
+		t.Fatalf("value=%q, want the draft typed for this tab back", got)
+	}
+	if len(m.drafts) > 1 {
+		t.Fatalf("drafts=%v, want only the parked one", m.drafts)
+	}
+}

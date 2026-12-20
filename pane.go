@@ -4,7 +4,8 @@ package main
 // program runs on the daemon, in the workspace's directory, so a pane works the
 // same whatever machine the daemon is on. Its screen is drawn in a box over
 // the UI while agents keep updating behind it. Every key goes to the program.
-// ctrl+\ hides the pane, and it keeps running, so the same key brings it back.
+// ctrl+\ hides the pane, and it keeps running, so the same key brings it back;
+// ctrl+a x kills it, the way tmux's prefix x kills a pane.
 // The pane goes away when the program exits or its terminal is killed. Each
 // workspace directory has its own panes, so switching workspaces never shows
 // another one's.
@@ -116,7 +117,7 @@ func (m *Model) openPane(kind paneKind) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	name, command, args := paneProgram(kind, m.prefs, dir)
-	return *m, m.openTerm(m.selWS, dir, name, command, args, kind, m.currentKey())
+	return *m, m.openTerm(m.selWS, dir, name, command, args, kind)
 }
 
 // ---------- input ----------
@@ -223,7 +224,7 @@ func (m Model) paneView() string {
 	}
 	lines := p.screenLines(p.w, p.h)
 	header := rightAlign(sAccent.Render(" "+p.info.Name)+sMuted.Render(" · "+shortHome(p.info.Cwd)),
-		sMuted.Render("ctrl+\\ hide · quit "+p.info.Name+" to close "), p.w)
+		sMuted.Render("ctrl+\\ hide · "+keyPrefix+" x close "), p.w)
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).
 		Render(header + "\n" + strings.Join(lines, "\n"))
 }

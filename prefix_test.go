@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/vt"
@@ -15,14 +14,16 @@ import (
 
 // normalModel is the app as it sits after startup: no dialog, nothing typed.
 func normalModel() Model {
-	ta := textarea.New()
-	ta.SetHeight(1)
-	ta.Blur()
 	return Model{
-		input:    ta,
+		input:    newComposer(),
 		render:   NewRenderer(false),
 		timeline: &Timeline{},
 		vp:       viewport.New(80, 20),
+		lastTab:  map[string]string{},
+		terms:    map[string]*daemonTerm{},
+		termTabs: map[string][]string{},
+		subTabs:  map[string][]tabItem{},
+		panes:    map[paneID]*daemonTerm{},
 		prefs:    defaultConfig(),
 		state:    &uiState{Collapsed: map[string]bool{}},
 		wsViews:  map[string]*wsView{},
@@ -75,37 +76,31 @@ func TestPrefixCancels(t *testing.T) {
 	}
 }
 
-// Text boxes, dialogs, panes and terminal tabs take plain keys: the prefix means
-// nothing there.
+// A dialog takes the keys themselves; everywhere else the prefix is answered
+// first, so a tab or session binding reaches a message box or a shell.
 func TestKeysAreRawWhereTheyBelong(t *testing.T) {
 	cases := []struct {
 		name string
 		m    Model
-		raw  bool
+		raw  bool // the key goes to it instead of arming the prefix
 	}{
 		{"list", normalModel(), false},
-		{"message box", func() Model { m := normalModel(); m.focus = focusInput; return m }(), true},
+		{"message box", func() Model { m := normalModel(); m.focus = focusInput; return m }(), false},
+		{"terminal tab", func() Model {
+			m := normalModel()
+			t := &daemonTerm{info: TermInfo{ID: "t1"}, emu: vt.NewSafeEmulator(80, 24)}
+			m.terms["t1"], m.selTerm = t, "t1"
+			return m
+		}(), false},
 		{"dialog", func() Model { m := normalModel(); m.overlay = ovHelp; return m }(), true},
-		{"pane", func() Model { m := normalModel(); m.overlay = ovPane; return m }(), true},
+		{"pane", func() Model { m := normalModel(); m.overlay = ovPane; return m }(), false},
 		{"palette", func() Model {
 			m := normalModel()
 			m.palette, m.overlay = NewSessionPalette(&m), ovPalette
 			return m
 		}(), true},
-		{"terminal tab", func() Model {
-			m := normalModel()
-			m.selTerm = "t1"
-			m.terms = map[string]*daemonTerm{"t1": {info: TermInfo{ID: "t1"}, emu: vt.NewSafeEmulator(80, 24)}}
-			return m
-		}(), true},
 	}
 	for _, c := range cases {
-		if got := c.m.ownsKeys(); got != c.raw {
-			t.Errorf("%s: ownsKeys=%v, want %v", c.name, got, c.raw)
-		}
-		if c.name == "message box" { // the box itself is better tested where it is built
-			continue
-		}
 		mm, _ := c.m.handleKey(key(tea.KeyCtrlA))
 		if got := mm.(Model).prefix; got == c.raw {
 			t.Errorf("%s: prefix=%v after ctrl+a, want %v", c.name, got, !c.raw)
@@ -113,15 +108,45 @@ func TestKeysAreRawWhereTheyBelong(t *testing.T) {
 	}
 }
 
-// A terminal tab passes the key on to its program instead of arming the prefix.
-func TestTerminalTabSwallowsThePrefix(t *testing.T) {
+// In a terminal tab the prefix is answered before the program sees the key, and
+// pressing it twice passes one on as typed, so readline keeps its ctrl+a.
+func TestTerminalTabAnswersThePrefix(t *testing.T) {
 	m := normalModel()
 	m.selTerm = "t1"
 	m.terms = map[string]*daemonTerm{"t1": {info: TermInfo{ID: "t1"}, emu: vt.NewSafeEmulator(80, 24)}}
+
 	mm, _ := m.handleKey(key(tea.KeyCtrlA))
-	got := mm.(Model)
-	if got.prefix || got.overlay != ovNone {
-		t.Fatalf("prefix=%v overlay=%v, want the key to stay with the program", got.prefix, got.overlay)
+	m = mm.(Model)
+	if !m.prefix || m.selTerm != "t1" {
+		t.Fatalf("prefix=%v selTerm=%q, want the prefix armed and the tab kept", m.prefix, m.selTerm)
+	}
+	mm, _ = m.handleKey(key(tea.KeyCtrlA)) // twice: the shell gets a literal ctrl+a
+	m = mm.(Model)
+	if m.prefix || m.selTerm != "t1" {
+		t.Fatalf("prefix=%v selTerm=%q after the passthrough", m.prefix, m.selTerm)
+	}
+}
+
+// A tab binding works from inside a terminal: ctrl+a 2 is the second tab, not
+// two keystrokes for the shell.
+func TestTabBindingFromATerminal(t *testing.T) {
+	m := normalModel()
+	other := &daemonTerm{info: TermInfo{ID: "t2"}, emu: vt.NewSafeEmulator(80, 24)}
+	m.terms = map[string]*daemonTerm{
+		"t1": {info: TermInfo{ID: "t1"}, emu: vt.NewSafeEmulator(80, 24)},
+		"t2": other,
+	}
+	m.termTabs["ws-1"] = []string{"t1", "t2"}
+	m.selWS = "ws-1"
+	m.wsViews["ws-1"] = &wsView{ws: &Workspace{ID: "ws-1"}}
+	m.selTerm = "t1"
+
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(runes("2"))
+	m = mm.(Model)
+	if m.selTerm != "t2" || m.prefix {
+		t.Fatalf("ctrl+a 2 in a terminal: selTerm=%q prefix=%v, want the second tab", m.selTerm, m.prefix)
 	}
 }
 
@@ -221,9 +246,12 @@ func TestSessionKeyAndStopKey(t *testing.T) {
 	mm, _ := m.handleKey(key(tea.KeyCtrlA))
 	m = mm.(Model)
 	mm, _ = m.handleKey(runes("s"))
-	if got := mm.(Model); got.overlay != ovPalette || got.palette == nil || !got.palette.sessions {
-		t.Fatalf("ctrl+a s: overlay=%v, want the session picker", got.overlay)
+	m = mm.(Model)
+	if m.overlay != ovPalette || m.palette == nil || !m.palette.sessions {
+		t.Fatalf("ctrl+a s: overlay=%v, want the session picker", m.overlay)
 	}
+	mm, _ = m.handleKey(key(tea.KeyEsc)) // close it again
+	m = mm.(Model)
 
 	mm, _ = m.handleKey(key(tea.KeyCtrlA))
 	m = mm.(Model)

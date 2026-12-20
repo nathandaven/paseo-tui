@@ -120,6 +120,9 @@ var (
 	sGreen, sYellow, sRed   lipgloss.Style
 	sBlue, sBold, sItalic   lipgloss.Style
 	sUserBar, sTab, sTabSel lipgloss.Style
+	// sTabNow is the focused tab on tmux's status line: the terminal's own green,
+	// the colour tmux paints it with, so the line reads as the window you are in
+	sTabNow lipgloss.Style
 )
 
 // applyTheme points the palette at one variant and rebuilds the styles drawn
@@ -148,6 +151,7 @@ func applyTheme(dark bool) {
 	sItalic = lipgloss.NewStyle().Foreground(cMuted).Italic(true)
 	sUserBar = lipgloss.NewStyle().Border(lipgloss.ThickBorder(), false, false, false, true).BorderForeground(cAccent).PaddingLeft(1)
 	sTabSel = lipgloss.NewStyle().Background(cAccent).Foreground(cOnAccent).Bold(true).Padding(0, 1)
+	sTabNow = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
 	sTab = lipgloss.NewStyle().Foreground(cMuted).Padding(0, 1)
 }
 

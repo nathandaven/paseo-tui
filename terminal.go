@@ -56,7 +56,6 @@ type termsMsg struct{ terms []TermInfo }
 
 type termCreatedMsg struct {
 	term *daemonTerm
-	back string // the tab to return to on ctrl+\\
 	err  error
 }
 
@@ -125,13 +124,16 @@ func (m *Model) resizeTerms() {
 // termTabSize is the room a terminal tab has for its screen: the main column
 // under the header, without the box's border and its title row.
 func (m Model) termTabSize() (int, int) {
+	if m.tmux() { // no frame around it, and the status line is the only chrome
+		return max(2, m.mainW()), max(2, m.bodyH()-m.headLines())
+	}
 	return max(2, m.mainW()-2), max(2, m.bodyH()-m.headLines()-3)
 }
 
 // openTerm creates a terminal in the workspace's directory and shows it. The
 // daemon starts the program, so this works whether the daemon is on this machine
 // or on another one.
-func (m *Model) openTerm(workspaceID, cwd, name, command string, args []string, popup paneKind, back string) tea.Cmd {
+func (m *Model) openTerm(workspaceID, cwd, name, command string, args []string, popup paneKind) tea.Cmd {
 	fields := map[string]any{"workspaceId": workspaceID, "cwd": cwd, "name": name, "command": command}
 	if len(args) > 0 {
 		fields["args"] = args
@@ -160,12 +162,12 @@ func (m *Model) openTerm(workspaceID, cwd, name, command string, args []string, 
 			return termCreatedMsg{err: err}
 		}
 		info.Name = name
-		return termCreatedMsg{term: &daemonTerm{info: info, dir: cwd, popup: popup}, back: back}
+		return termCreatedMsg{term: &daemonTerm{info: info, dir: cwd, popup: popup}}
 	}
 }
 
 // adopt installs a freshly created terminal in the model.
-func (m *Model) adopt(t *daemonTerm, back string) tea.Cmd {
+func (m *Model) adopt(t *daemonTerm) tea.Cmd {
 	if t.emu == nil {
 		w, h := m.termTabSize()
 		if t.popup != paneTab {
@@ -407,25 +409,13 @@ func (m *Model) selectLastChat() tea.Cmd {
 	return nil
 }
 
-// leaveTermTab hands the keyboard back to the chat.
-func (m *Model) leaveTermTab() tea.Cmd {
-	m.selTerm = ""
-	return m.selectLastChat()
-}
-
-// altScreen reports whether a full-screen program is in charge of the terminal,
-// which is when a key like esc is its own.
-func (t *daemonTerm) altScreen() bool {
-	return t != nil && t.alt.Load()
-}
-
 // newTermTab opens a shell as a tab in the selected workspace.
 func (m *Model) newTermTab() tea.Cmd {
 	if m.selWS == "" {
 		m.setStatus("Open a workspace first", true)
 		return nil
 	}
-	return m.openTerm(m.selWS, m.workspaceDir(), m.nextTermName(), "", nil, paneTab, m.currentKey())
+	return m.openTerm(m.selWS, m.workspaceDir(), m.nextTermName(), "", nil, paneTab)
 }
 
 // nextTermName numbers new shells after the ones the workspace already has, so
@@ -451,10 +441,16 @@ func (m Model) termName(id string) string {
 }
 
 // termTabView draws a terminal in the main column, under the workspace header.
+// In the tmux presentation it fills the window below the status line, without a
+// frame: the status line already names the shell and its directory.
 func (m Model) termTabView(t *daemonTerm, head string, w, h int) string {
 	lines := t.screenLines(t.w, t.h)
+	if m.tmux() {
+		body := lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(strings.Join(lines, "\n"))
+		return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(head + "\n" + body)
+	}
 	title := sAccent.Render(" "+t.info.Name) + sMuted.Render(" · "+shortHome(t.info.Cwd))
-	keys := sMuted.Render("ctrl+w close · ctrl+\\ back to the chat ")
+	keys := sMuted.Render("plain keys reach it · " + keyPrefix + " w close ")
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).
 		Render(rightAlign(title, keys, max(20, w-4)) + "\n" + strings.Join(lines, "\n"))
 	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(head + "\n" + box)
