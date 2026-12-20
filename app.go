@@ -656,7 +656,7 @@ func (m *Model) selectTab(agentID string) tea.Cmd {
 func (m *Model) selectItem(t tabItem) tea.Cmd {
 	if t.termID != "" {
 		m.openTermTab(t.termID)
-		return nil
+		return m.ensureTerm(m.terms[t.termID])
 	}
 	m.selTerm = ""
 	if t.key() != "" && m.selWS != "" {

@@ -66,7 +66,7 @@ func (t *daemonTerm) write(data []byte) {
 
 // resize tells the daemon the size its screen is drawn at.
 func (m *Model) resizeTerm(t *daemonTerm, w, h int) {
-	if t == nil || t.dead || (t.w == w && t.h == h) || w < 2 || h < 2 {
+	if t == nil || t.dead || t.emu == nil || (t.w == w && t.h == h) || w < 2 || h < 2 {
 		return
 	}
 	t.w, t.h = w, h
@@ -319,6 +319,25 @@ func (m *Model) syncTerms(list []TermInfo) tea.Cmd {
 	return nil
 }
 
+// ensureTerm gives a terminal its screen here. Terminals the collection listed
+// have none yet: this TUI has never looked at them, so it subscribes now.
+func (m *Model) ensureTerm(t *daemonTerm) tea.Cmd {
+	if t == nil || t.dead || t.emu != nil {
+		return nil
+	}
+	w, h := m.termTabSize()
+	t.emu, t.w, t.h = vt.NewSafeEmulator(max(2, w), max(2, h)), max(2, w), max(2, h)
+	go m.pumpReplies(t)
+	br, id := m.br, t.info.ID
+	return func() tea.Msg {
+		if br == nil {
+			return nil
+		}
+		_, err := br.Call("termSubscribe", map[string]any{"termId": id}, 15*time.Second)
+		return actionDoneMsg{err: err}
+	}
+}
+
 // openTermTab focuses a terminal tab in the workspace that owns it.
 func (m *Model) openTermTab(id string) {
 	t := m.terms[id]
@@ -337,6 +356,7 @@ func (m *Model) openTermTab(id string) {
 		m.focus = focusList
 		m.input.Blur()
 	}
+	t.w, t.h = 0, 0
 	m.resizeTerms()
 }
 

@@ -413,8 +413,10 @@ async function handle(req: Json): Promise<unknown> {
       });
       return null;
     case "termKill":
-      await unsubscribeTerm(req.termId as string);
+      // kill first: releasing the stream waits on the daemon, and a terminal
+      // nobody kills is worse than one released late
       await need().killTerminal(req.termId as string);
+      void unsubscribeTerm(req.termId as string);
       return null;
     case "subagentTimeline":
       return need().fetchProviderSubagentTimeline(agentId, req.subagentId as string);
