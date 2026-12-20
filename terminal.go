@@ -6,10 +6,12 @@ package main
 // which sit in the tab bar beside the agents, as they do in the desktop app.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -36,6 +38,7 @@ type daemonTerm struct {
 	emu   *vt.SafeEmulator
 	w, h  int
 	dead  bool
+	alt   atomic.Bool // a full-screen program is in charge
 }
 
 // termDataMsg carries a chunk of a terminal's output, decoded from the bridge.
@@ -59,8 +62,29 @@ type termCreatedMsg struct {
 
 // write feeds output into the emulator. The screen redraws on the next frame.
 func (t *daemonTerm) write(data []byte) {
+	t.noteAltScreen(data)
 	if _, err := t.emu.Write(data); err != nil {
 		t.dead = true
+	}
+}
+
+// noteAltScreen follows the switch between the main and the alternate screen in
+// the program's own output. Asking the emulator instead would need the lock it
+// holds while it waits for these very answers to be read.
+func (t *daemonTerm) noteAltScreen(data []byte) {
+	for _, seq := range [][]byte{
+		[]byte("\x1b[?1049h"), []byte("\x1b[?1047h"), []byte("\x1b[?47h"),
+	} {
+		if bytes.Contains(data, seq) {
+			t.alt.Store(true)
+		}
+	}
+	for _, seq := range [][]byte{
+		[]byte("\x1b[?1049l"), []byte("\x1b[?1047l"), []byte("\x1b[?47l"),
+	} {
+		if bytes.Contains(data, seq) {
+			t.alt.Store(false)
+		}
 	}
 }
 
@@ -152,6 +176,7 @@ func (m *Model) adopt(t *daemonTerm, back string) tea.Cmd {
 	}
 	m.terms[t.info.ID] = t
 	m.termOwned[t.info.ID] = true
+	t.w, t.h = 0, 0 // the create answer is not proof the program took the size
 	go m.pumpReplies(t)
 	if pending := m.termPend[t.info.ID]; len(pending) > 0 {
 		t.write(pending)
@@ -191,9 +216,10 @@ func (m *Model) forgetTermTab(id string) {
 	}
 }
 
-// pumpReplies sends the emulator's answers back to the program. A full-screen
-// program asks what the terminal is and waits, and an unread pipe would block the
-// emulator, taking the UI down with it.
+// pumpReplies drains the emulator's answers to the program. An unread pipe blocks
+// the emulator, and with it the UI, so every answer is read. Only a full-screen
+// program gets one, because a shell and its prompt do not wait for an answer, and
+// a late one lands in the input line as text such as 62;1;6;22c.
 func (m *Model) pumpReplies(t *daemonTerm) {
 	br := m.br
 	if br == nil {
@@ -202,7 +228,7 @@ func (m *Model) pumpReplies(t *daemonTerm) {
 	buf := make([]byte, 512)
 	for {
 		n, err := t.emu.Read(buf)
-		if n > 0 {
+		if n > 0 && t.alt.Load() {
 			br.Notify("termInput", map[string]any{"termId": t.info.ID, "data": string(buf[:n])})
 		}
 		if err != nil {
@@ -338,8 +364,9 @@ func (m *Model) ensureTerm(t *daemonTerm) tea.Cmd {
 		return nil
 	}
 	w, h := m.termTabSize()
-	t.emu, t.w, t.h = vt.NewSafeEmulator(max(2, w), max(2, h)), max(2, w), max(2, h)
+	t.emu, t.w, t.h = vt.NewSafeEmulator(max(2, w), max(2, h)), 0, 0
 	go m.pumpReplies(t)
+	m.resizeTerms()
 	br, id := m.br, t.info.ID
 	return func() tea.Msg {
 		if br == nil {
@@ -368,7 +395,7 @@ func (m *Model) openTermTab(id string) {
 		m.focus = focusList
 		m.input.Blur()
 	}
-	t.w, t.h = 0, 0
+	t.w, t.h = 0, 0 // claim the size even when it matches the one it was created at
 	m.resizeTerms()
 }
 
@@ -384,6 +411,12 @@ func (m *Model) selectLastChat() tea.Cmd {
 func (m *Model) leaveTermTab() tea.Cmd {
 	m.selTerm = ""
 	return m.selectLastChat()
+}
+
+// altScreen reports whether a full-screen program is in charge of the terminal,
+// which is when a key like esc is its own.
+func (t *daemonTerm) altScreen() bool {
+	return t != nil && t.alt.Load()
 }
 
 // newTermTab opens a shell as a tab in the selected workspace.

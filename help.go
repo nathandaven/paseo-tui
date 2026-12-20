@@ -64,7 +64,7 @@ var helpSections = []helpSection{
 		{"F", "the workspace in a file manager, in a pane"},
 		{"L", "the workspace in lazygit, in a pane"},
 		{"T", "a shell in the workspace, as a terminal tab"},
-		{"ctrl+\\", "hide a pane · leave a terminal tab"},
+		{"ctrl+\\ · esc", "hide a pane · leave a terminal tab (a shell prompt does nothing with esc)"},
 		{"ctrl+w", "close the terminal tab"},
 	}},
 	{"Transcript", [][2]string{

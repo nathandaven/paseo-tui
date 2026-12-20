@@ -1389,13 +1389,20 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.selTerm != "" && m.overlay == ovNone { // so does a focused terminal tab
+		t := m.terms[m.selTerm]
 		switch k.String() {
 		case "ctrl+w":
 			return m, m.closeTerm(m.selTerm)
 		case "ctrl+\\":
 			return m, m.leaveTermTab()
+		case "esc":
+			// a shell prompt does nothing with esc, so it steps back to the list.
+			// in vim or lazygit it belongs to the program.
+			if t != nil && !t.altScreen() {
+				return m, m.leaveTermTab()
+			}
 		}
-		if t := m.terms[m.selTerm]; t != nil {
+		if t != nil {
 			m.sendKey(t, k)
 			return m, nil
 		}

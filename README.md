@@ -54,7 +54,8 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
   lf or nnn), `L` in lazygit, in a pane floating over the UI while agents keep streaming behind it.
 - **Terminals.** `T` opens a shell in the workspace as a tab beside the agents, and terminals the desktop
   opened appear there too. They run on the daemon, so the same keys reach a workspace on another machine
-  over ssh. The panes and the tabs survive switching workspaces, and `ctrl+\` leaves a terminal tab.
+  over ssh. They take the size of the box they are drawn in, and `ctrl+\` or `esc` at a shell prompt leaves
+  a terminal tab. Inside vim or lazygit those keys belong to the program.
 - **Make it yours.** `c` opens the settings: what to show on start, the default provider, model and
   thinking level for new agents, the header, model labels, workspace numbers, keyboard hints, scroll
   speed and more. They're saved to `config.toml`, and edits to that file apply while the app runs.
