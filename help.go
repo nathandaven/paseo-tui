@@ -87,6 +87,7 @@ var helpSections = []helpSection{
 	{"App", [][2]string{
 		{"? · q", "this help · quit (asks; q q or ctrl+c quits)"},
 		{"c", "settings (saved to config.toml; edits there apply live)"},
+		{"ctrl+t", "light / dark theme (runs tinter cycle, so every app follows)"},
 		{"ctrl+r", "reload / reconnect"},
 		{"S", "start the local daemon (when it's down)"},
 	}},

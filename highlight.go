@@ -12,14 +12,8 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-)
-
-var (
-	cDiffAddBg = lipgloss.AdaptiveColor{Light: "#e3f6e8", Dark: "#1b2f23"}
-	cDiffDelBg = lipgloss.AdaptiveColor{Light: "#fbe6e8", Dark: "#36191e"}
 )
 
 // a token of highlighted code
@@ -35,11 +29,7 @@ type codeStyles struct {
 }
 
 func newCodeStyles(dark bool) *codeStyles {
-	name := "catppuccin-latte"
-	if dark {
-		name = "catppuccin-mocha"
-	}
-	return &codeStyles{chroma: styles.Get(name), cache: map[chroma.TokenType]lipgloss.Style{}}
+	return &codeStyles{chroma: frogChroma(frog(dark)), cache: map[chroma.TokenType]lipgloss.Style{}}
 }
 
 func (s *codeStyles) get(t chroma.TokenType) lipgloss.Style {

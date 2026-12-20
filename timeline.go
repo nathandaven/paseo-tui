@@ -9,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/glamour"
 	gansi "github.com/charmbracelet/glamour/ansi"
-	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -214,26 +213,6 @@ func mergeDetail(dst *ToolDetail, src ToolDetail) {
 
 // ---------- rendering ----------
 
-var (
-	cAccent  = lipgloss.AdaptiveColor{Light: "#5b4bdb", Dark: "#a99bff"}
-	cMuted   = lipgloss.AdaptiveColor{Light: "#6b6b6b", Dark: "#8a8a8a"}
-	cGreen   = lipgloss.AdaptiveColor{Light: "#1a7f37", Dark: "#5fd38d"}
-	cYellow  = lipgloss.AdaptiveColor{Light: "#9a6700", Dark: "#e5c07b"}
-	cRed     = lipgloss.AdaptiveColor{Light: "#cf222e", Dark: "#ff7b72"}
-	cBlue    = lipgloss.AdaptiveColor{Light: "#0969da", Dark: "#79c0ff"}
-	cBorder  = lipgloss.AdaptiveColor{Light: "#c8c8c8", Dark: "#3a3a3a"}
-	cSelBg   = lipgloss.AdaptiveColor{Light: "#e8e4ff", Dark: "#2c2840"}
-	sMuted   = lipgloss.NewStyle().Foreground(cMuted)
-	sAccent  = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
-	sGreen   = lipgloss.NewStyle().Foreground(cGreen)
-	sYellow  = lipgloss.NewStyle().Foreground(cYellow)
-	sRed     = lipgloss.NewStyle().Foreground(cRed)
-	sBlue    = lipgloss.NewStyle().Foreground(cBlue)
-	sBold    = lipgloss.NewStyle().Bold(true)
-	sItalic  = lipgloss.NewStyle().Foreground(cMuted).Italic(true)
-	sUserBar = lipgloss.NewStyle().Border(lipgloss.ThickBorder(), false, false, false, true).BorderForeground(cAccent).PaddingLeft(1)
-)
-
 type Renderer struct {
 	width    int
 	md       *glamour.TermRenderer
@@ -257,15 +236,25 @@ func NewRenderer(dark bool) *Renderer {
 	return &Renderer{cache: map[*Entry]cached{}, darkMode: dark, code: newCodeStyles(dark)}
 }
 
+// SetDark switches the renderer to the other variant and drops every markdown
+// and code render it cached, so the next frame is drawn in the new colours.
+func (r *Renderer) SetDark(dark bool) {
+	if r.darkMode == dark {
+		return
+	}
+	r.darkMode = dark
+	r.code = newCodeStyles(dark)
+	r.md, r.mdFit = nil, nil
+	r.width = 0 // SetWidth builds them again at the next width
+	r.cache = map[*Entry]cached{}
+}
+
 func (r *Renderer) SetWidth(w int) {
 	if w == r.width && r.md != nil {
 		return
 	}
 	r.width = w
-	style := styles.DarkStyleConfig
-	if !r.darkMode {
-		style = styles.LightStyleConfig
-	}
+	style := markdownStyles(r.darkMode)
 	// glamour pads inline code with spaces it doesn't count when wrapping,
 	// which strands single words on their own line; drop that padding.
 	style.Code.Prefix, style.Code.Suffix = "", ""

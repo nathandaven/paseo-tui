@@ -137,6 +137,7 @@ func NewPalette(m *Model) *Palette {
 		{"A", archived, "A"},
 		{"t", "Toggle thinking", "t"},
 		{"v", "Toggle verbose tool output", "v"},
+		{"ctrl+t", "Theme: frog " + map[bool]string{true: "light", false: "dark"}[m.dark], "ctrl+t"},
 		{"ctrl+r", "Reload transcript / reconnect", "ctrl+r"},
 		{"?", "Keyboard shortcuts", "?"},
 	}

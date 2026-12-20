@@ -61,6 +61,9 @@ type Config struct {
 		Editor      string `toml:"editor"`
 		FileManager string `toml:"file_manager"`
 	} `toml:"tools"`
+	Theme struct {
+		Mode string `toml:"mode"` // auto follows tinter
+	} `toml:"theme"`
 }
 
 func defaultConfig() *Config {
@@ -72,6 +75,7 @@ func defaultConfig() *Config {
 	c.Transcript.WheelLines, c.Transcript.WheelMax, c.Transcript.KeyLines = 2, 8, 3
 	c.General.KeyboardHints = true
 	c.Behavior.ConfirmQuit, c.Behavior.TerminalTitle, c.Behavior.UpdateCheck = true, true, true
+	c.Theme.Mode = "auto"
 	return c
 }
 
@@ -101,6 +105,7 @@ type setting struct {
 var sectionTitles = map[string]string{
 	"general": "General", "startup": "Startup", "new_agents": "New agents", "header": "Header", "tabs": "Tabs",
 	"sidebar": "Sidebar", "transcript": "Transcript", "behavior": "Behavior", "tools": "Tools",
+	"theme": "Theme",
 }
 
 func (c *Config) settings() []setting {
@@ -148,6 +153,9 @@ func (c *Config) settings() []setting {
 			help: "Command for e, e.g. nvim or emacs -nw. Empty: $VISUAL, then $EDITOR, then nvim or vim."},
 		{section: "tools", key: "file_manager", label: "File manager (F)", kind: setString, s: &c.Tools.FileManager,
 			help: "Command for F, e.g. ranger or yazi. Empty: the first of ranger, yazi, lf and nnn."},
+		{section: "theme", key: "mode", label: "Light or dark", kind: setChoice, s: &c.Theme.Mode,
+			choices: [][2]string{{"auto", "follow tinter"}, {"dark", "always dark"}, {"light", "always light"}},
+			help:    "auto follows the mode tinter applied, else the terminal's background. ctrl+t switches the variant, and in auto it runs tinter cycle so every app follows."},
 	}
 }
 
@@ -337,6 +345,8 @@ func (m *Model) checkConfigFile() {
 func (m *Model) setConfig(c *Config) {
 	old := m.prefs
 	m.prefs = c
+	m.themeFlip = nil // the settings and tinter outrank a flip made with ctrl+t
+	m.useTheme(m.wantDark())
 	if old == nil || old.Transcript.Thinking != c.Transcript.Thinking {
 		m.render.ShowThk = c.Transcript.Thinking
 	}

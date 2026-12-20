@@ -173,6 +173,9 @@ type Model struct {
 	vpLines        []string               // rendered transcript lines, for mouse selection
 	hist           *promptHistory
 	prefs          *Config     // settings (config.toml), changed in the settings panel (c) or the file
+	dark           bool        // the variant on screen
+	tinter         string      // the mode tinter applied last, dark or light
+	themeFlip      *bool       // a variant picked with ctrl+t, until tinter or the settings say otherwise
 	confStamp      fileStamp   // config.toml as last read or written, to notice edits
 	prefsPanel     *prefsPanel // the settings panel (c)
 	startupDone    bool        // the start-up choice (open the command center) was made
@@ -185,6 +188,17 @@ type Model struct {
 }
 
 func NewModel(cfg BridgeConfig) Model {
+	prefs, err := loadConfig(configPath())
+	prefsErr := ""
+	if err != nil {
+		prefsErr = "Settings: " + err.Error()
+	} else if _, statErr := os.Stat(configPath()); errors.Is(statErr, fs.ErrNotExist) {
+		_ = saveConfig(configPath(), prefs) // a file to find and edit, with every setting described
+	}
+	tinter := tinterMode()
+	dark := themeDark(prefs, tinter)
+	applyTheme(dark)
+
 	ta := textarea.New()
 	ta.Placeholder = "Message the agent…"
 	ta.ShowLineNumbers = false
@@ -202,14 +216,7 @@ func NewModel(cfg BridgeConfig) Model {
 	sp.Spinner = spinner.MiniDot
 	sp.Style = sYellow
 
-	prefs, err := loadConfig(configPath())
-	prefsErr := ""
-	if err != nil {
-		prefsErr = "Settings: " + err.Error()
-	} else if _, statErr := os.Stat(configPath()); errors.Is(statErr, fs.ErrNotExist) {
-		_ = saveConfig(configPath(), prefs) // a file to find and edit, with every setting described
-	}
-	render := NewRenderer(lipgloss.HasDarkBackground())
+	render := NewRenderer(dark)
 	render.ShowThk, render.Verbose, render.Hints = prefs.Transcript.Thinking, prefs.Transcript.Verbose, prefs.General.KeyboardHints
 	return Model{
 		cfg:        cfg,
@@ -236,6 +243,8 @@ func NewModel(cfg BridgeConfig) Model {
 		spin:       sp,
 		follow:     true,
 		prefs:      prefs,
+		dark:       dark,
+		tinter:     tinter,
 		confStamp:  stampOf(configPath()),
 		status:     prefsErr,
 		statusT:    time.Now(),
@@ -1010,7 +1019,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case configTickMsg:
 		m.checkConfigFile()
+		m.checkThemeMode()
 		return m, configTick()
+
+	case themeCycledMsg:
+		if msg.err != nil {
+			m.setStatus("tinter cycle: "+firstLine(msg.err.Error()), true)
+			return m, nil
+		}
+		m.checkThemeMode()
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -1799,6 +1817,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "v":
 		m.render.Verbose = !m.render.Verbose
 		m.refreshViewport()
+	case "ctrl+t":
+		return m.toggleTheme()
 	case "ctrl+r":
 		if m.br != nil && !m.connected {
 			return m, m.call("Reconnected", "reconnect", nil)
@@ -2682,12 +2702,6 @@ type tabSpan struct {
 	closeAt    int // column of the × (−1 when the tab can't be closed)
 	item       tabItem
 }
-
-var (
-	cOnAccent = lipgloss.AdaptiveColor{Light: "#ffffff", Dark: "#14121f"}
-	sTabSel   = lipgloss.NewStyle().Background(cAccent).Foreground(cOnAccent).Bold(true).Padding(0, 1)
-	sTab      = lipgloss.NewStyle().Foreground(cMuted).Padding(0, 1)
-)
 
 // viewTabs is the workspace's tab bar: one tab per agent, like the desktop app.
 func (m Model) viewTabs(v *wsView, w int) string {
