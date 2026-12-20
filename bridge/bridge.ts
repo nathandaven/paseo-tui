@@ -6,7 +6,7 @@
 //   stdin  <- {"id":1,"op":"watch","agentId":"…"}
 //   stdout -> {"type":"agents",…} | {"type":"event",…} | {"type":"res","id":1,…}
 
-// stdout carries protocol frames only; route any library chatter to stderr.
+// stdout carries protocol frames only. Any library chatter goes to stderr.
 const toStderr = (...args: unknown[]) => process.stderr.write(args.map(String).join(" ") + "\n");
 console.log = toStderr;
 console.info = toStderr;
@@ -48,8 +48,8 @@ function parseArgs(argv: string[]): { host?: string; home?: string } {
   return out;
 }
 
-// When launched from a Paseo terminal these would make every new agent a child of
-// that agent (or force its workspace); the TUI always says explicitly what it wants.
+// when it runs in a Paseo terminal these would make every new agent a child of that
+// agent, or force its workspace. The TUI always says what it wants, so drop them.
 delete process.env.PASEO_AGENT_ID;
 delete process.env.PASEO_WORKSPACE_ID;
 
@@ -174,6 +174,89 @@ async function observeSubagents(c: Client): Promise<void> {
   await sub.ready;
 }
 
+// ---------- terminals ----------
+// the daemon runs every terminal, in the workspace's own directory, and streams
+// its screen back over the connection. That is why a remote host works: there is
+// no local pty anywhere in this file, only messages.
+const termStreams = new Map<string, { release: () => Promise<void> }>();
+let releaseTerminals: (() => Promise<void>) | null = null;
+let termList: Json[] = [];
+let termTimer: NodeJS.Timeout | null = null;
+
+// the daemon can report the collection many times in a row: send the latest once
+function scheduleTermFlush(): void {
+  if (termTimer) return;
+  termTimer = setTimeout(() => {
+    termTimer = null;
+    emit({ type: "terminals", terminals: termList });
+  }, 80);
+}
+
+// observeTerminals mirrors the daemon's terminal collection, which is how the TUI
+// learns about terminals the desktop opened, and how it sees ours disappear.
+async function observeTerminals(c: Client): Promise<void> {
+  if (releaseTerminals) await releaseTerminals().catch(() => {});
+  termList = [];
+  const sub = c.observeTerminals({});
+  sub.subscribe({
+    snapshot(snap) {
+      termList = ((snap as unknown as Json).terminals as Json[]) ?? [];
+      scheduleTermFlush();
+    },
+    update(message) {
+      const m = message as unknown as { type: string; payload: Json };
+      if (m.type !== "terminals_changed") return;
+      termList = (m.payload.terminals as Json[]) ?? [];
+      scheduleTermFlush();
+    },
+    error(err) {
+      emit({ type: "warn", message: "terminals: " + errMessage(err) });
+    },
+  });
+  releaseTerminals = () => sub.release();
+  await sub.ready;
+}
+
+// subscribeTerm streams one terminal's screen: the replay of what is already on
+// it, then every frame the program writes.
+async function subscribeTerm(c: Client, id: string): Promise<void> {
+  await unsubscribeTerm(id);
+  const sub = c.observeTerminal(
+    id,
+    (event) => {
+      if (event.type === "output") {
+        emit({ type: "term", termId: id, chunk: Buffer.from(event.data).toString("base64") });
+      } else if (event.type === "replay" && event.replay.type === "data") {
+        emit({ type: "term", termId: id, chunk: Buffer.from(event.replay.data).toString("base64") });
+      }
+    },
+    { restore: { mode: "full-snapshot" } },
+  );
+  sub.subscribe({
+    snapshot() {},
+    update(message) {
+      if ((message as unknown as { type: string }).type === "terminal_stream_exit") {
+        termStreams.delete(id);
+        emit({ type: "term_exit", termId: id });
+      }
+    },
+    error(err) {
+      emit({ type: "warn", message: "terminal " + id + ": " + errMessage(err) });
+    },
+  });
+  termStreams.set(id, { release: () => sub.release() });
+  // the replay has already started streaming, so there is nothing to wait for
+  void sub.ready.catch(() => {});
+}
+
+// unsubscribeTerm ends the stream for one terminal before its subscription is replaced.
+async function unsubscribeTerm(id: string): Promise<void> {
+  const stream = termStreams.get(id);
+  if (!stream) return;
+  termStreams.delete(id);
+  await stream.release().catch(() => {});
+}
+
 // ---------- timeline of the watched agent ----------
 let watchGen = 0;
 let watched: { agentId: string; tail: number } | null = null;
@@ -227,11 +310,14 @@ async function doConnect(): Promise<void> {
     });
     emit({ type: "connected", host: describeDaemonTarget(target) });
     await observeAgents(c);
-    // older daemons may not stream workspaces; the TUI then derives them from agents
+    // older daemons may not stream workspaces. The TUI then derives them from agents
     await observeWorkspaces(c).catch((err) =>
       emit({ type: "warn", message: "workspaces unavailable: " + errMessage(err) }),
     );
     await observeSubagents(c).catch(() => {}); // older hosts: lists still work, just not live
+    await observeTerminals(c).catch((err) =>
+      emit({ type: "warn", message: "terminals unavailable: " + errMessage(err) }),
+    );
     if (watched) await watch(c, watched.agentId, watched.tail);
   } catch (err) {
     client = null;
@@ -283,6 +369,49 @@ async function handle(req: Json): Promise<unknown> {
       });
     case "subagents":
       return need().listProviderSubagents(agentId);
+    case "termCreate": {
+      const r = (await need().createTerminal(req.cwd as string, req.name as string, undefined, {
+        ...(req.workspaceId ? { workspaceId: req.workspaceId as string } : {}),
+        command: (req.command as string) || undefined,
+        args: (req.args as string[])?.length ? (req.args as string[]) : undefined,
+        size:
+          req.rows && req.cols
+            ? { rows: Number(req.rows), cols: Number(req.cols) }
+            : undefined,
+      })) as unknown as Json;
+      if (r.error || !r.terminal) throw new Error(String(r.error ?? "could not create the terminal"));
+      return r.terminal;
+    }
+    case "termSubscribe":
+      await subscribeTerm(need(), req.termId as string);
+      return null;
+    case "termUnsubscribe":
+      await unsubscribeTerm(req.termId as string);
+      return null;
+    case "termInput":
+      need().sendTerminalInput(req.termId as string, { type: "input", data: req.data as string });
+      return null;
+    case "termResize":
+      need().sendTerminalInput(req.termId as string, {
+        type: "resize",
+        rows: Number(req.rows),
+        cols: Number(req.cols),
+        intent: "update",
+      });
+      return null;
+    case "termMouse":
+      need().sendTerminalInput(req.termId as string, {
+        type: "mouse",
+        row: Number(req.row),
+        col: Number(req.col),
+        button: Number(req.button),
+        action: req.action as "down" | "up" | "move",
+      });
+      return null;
+    case "termKill":
+      await unsubscribeTerm(req.termId as string);
+      await need().killTerminal(req.termId as string);
+      return null;
     case "subagentTimeline":
       return need().fetchProviderSubagentTimeline(agentId, req.subagentId as string);
     case "models":
@@ -329,7 +458,7 @@ async function handle(req: Json): Promise<unknown> {
       return r.branches ?? [];
     }
     case "createWorkspace": {
-      // one call creates the workspace and its first agent, as the desktop's New workspace does;
+      // one call creates the workspace and its first agent, as the desktop's New workspace does.
       // the daemon names the workspace and branch from the prompt
       const agent = req.agent as Json;
       const r = (await need().createWorkspace({
@@ -344,7 +473,7 @@ async function handle(req: Json): Promise<unknown> {
       const agent = req.agent as Json;
       const a = (await need().createAgent({
         ...agent,
-        workspaceId: req.workspaceId as string,
+        ...(req.workspaceId ? { workspaceId: req.workspaceId as string } : {}),
         images: await readImages(agent.images),
       } as never)) as unknown as Json;
       return { workspaceId: req.workspaceId, agentId: a.id };
@@ -381,7 +510,7 @@ async function handle(req: Json): Promise<unknown> {
         try {
           await c.refreshAgent(agentId);
         } catch (err) {
-          // the daemon unarchives before reloading; an agent that never ran has nothing to
+          // the daemon unarchives before reloading. An agent that never ran has nothing to
           // reload, which is fine as long as it's back in the list
           for (let i = 0; i < 10 && !agents.get(agentId); i++) await sleep(100);
           const back = agents.get(agentId);
@@ -434,7 +563,7 @@ async function handle(req: Json): Promise<unknown> {
       }));
     }
     case "usage": {
-      // account quotas and balances, as the desktop's Usage panel; older hosts serve a cached list
+      // account quotas and balances, as the desktop's Usage panel. Older hosts serve a cached list
       const { reports } = await need().listUsageReports({ forceRefresh: Boolean(req.refresh) || undefined });
       return reports.map(({ icon: _icon, ...r }) => r); // the SVG icons are for the desktop
     }
@@ -490,6 +619,7 @@ rl.on("line", (line) => {
 });
 rl.on("close", () => {
   const done = () => process.exit(0);
+  for (const stream of termStreams.values()) void stream.release().catch(() => {});
   if (client) void client.close().finally(done);
   else done();
 });

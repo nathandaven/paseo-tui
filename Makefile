@@ -1,9 +1,9 @@
 # paseo-tui: run `make help` for the targets.
 
 BINARY    := paseo-tui
-PASEO_REF ?= v0.17.3
+PASEO_REF ?= v0.22.1
 # The commit PASEO_REF must resolve to; a moved tag fails the build. Update both together.
-PASEO_COMMIT ?= dd7c0499a8c311fae7b3244722a64d73cc178e4a
+PASEO_COMMIT ?= 81466668f3492d29ab4586eb1f91632fa9b889f5
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   := -s -w -X main.version=$(VERSION)
 GO        ?= go
