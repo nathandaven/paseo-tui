@@ -1,0 +1,446 @@
+package main
+
+// The daemon owns the pty, wherever the workspace lives, and streams the screen
+// here, so one code path serves a local daemon and a host reached over ssh. Two
+// things draw a terminal: the floating panes e, F and L, and terminal tabs (T),
+// which sit in the tab bar beside the agents, as they do in the desktop app.
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/vt"
+)
+
+// TermInfo is a terminal as the daemon lists it.
+type TermInfo struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Cwd         string `json:"cwd"`
+	WorkspaceID string `json:"workspaceId"`
+	Activity    string `json:"activity"`
+}
+
+// daemonTerm is one terminal's screen here plus what the tab bar shows.
+type daemonTerm struct {
+	info  TermInfo
+	popup paneKind // the pane it serves, or paneTab
+	emu   *vt.SafeEmulator
+	w, h  int
+	dead  bool
+}
+
+// termDataMsg carries a chunk of a terminal's output, decoded from the bridge.
+type termDataMsg struct {
+	id   string
+	data []byte
+}
+
+// termExitMsg reports that a terminal is gone.
+type termExitMsg struct{ id string }
+
+// termsMsg is the daemon's terminal collection, which includes terminals the
+// desktop opened.
+type termsMsg struct{ terms []TermInfo }
+
+type termCreatedMsg struct {
+	term *daemonTerm
+	back string // the tab to return to on ctrl+\\
+	err  error
+}
+
+// write feeds output into the emulator. The screen redraws on the next frame.
+func (t *daemonTerm) write(data []byte) {
+	if _, err := t.emu.Write(data); err != nil {
+		t.dead = true
+	}
+}
+
+// resize tells the daemon the size its screen is drawn at.
+func (m *Model) resizeTerm(t *daemonTerm, w, h int) {
+	if t == nil || t.dead || (t.w == w && t.h == h) || w < 2 || h < 2 {
+		return
+	}
+	t.w, t.h = w, h
+	t.emu.Resize(w, h)
+	m.notify("termResize", map[string]any{"termId": t.info.ID, "rows": h, "cols": w})
+}
+
+// resizeTerms reflows every terminal to the size it currently occupies.
+func (m *Model) resizeTerms() {
+	w, h := m.paneBox()
+	for _, t := range m.terms {
+		if t.popup != paneTab {
+			m.resizeTerm(t, w-2, h-3)
+			continue
+		}
+		if t.info.ID == m.selTerm {
+			tw, th := m.termTabSize()
+			m.resizeTerm(t, tw, th)
+		}
+	}
+}
+
+// termTabSize is the room a terminal tab has for its screen: the main column
+// under the header, without the box's border and its title row.
+func (m Model) termTabSize() (int, int) {
+	return max(2, m.mainW()-2), max(2, m.bodyH()-m.headLines()-3)
+}
+
+// openTerm creates a terminal in the workspace's directory and shows it. The
+// daemon starts the program, so this works whether the daemon is on this machine
+// or on another one.
+func (m *Model) openTerm(workspaceID, cwd, name, command string, args []string, popup paneKind, back string) tea.Cmd {
+	fields := map[string]any{"workspaceId": workspaceID, "cwd": cwd, "name": name, "command": command}
+	if len(args) > 0 {
+		fields["args"] = args
+	}
+	if popup == paneTab {
+		w, h := m.termTabSize()
+		fields["rows"], fields["cols"] = h, w
+	} else {
+		w, h := m.paneBox()
+		fields["rows"], fields["cols"] = h-3, w-2
+	}
+	br := m.br
+	return func() tea.Msg {
+		if br == nil {
+			return termCreatedMsg{err: fmt.Errorf("not connected")}
+		}
+		data, err := br.Call("termCreate", fields, 30*time.Second)
+		if err != nil {
+			return termCreatedMsg{err: err}
+		}
+		var info TermInfo
+		if err := json.Unmarshal(data, &info); err != nil {
+			return termCreatedMsg{err: err}
+		}
+		if _, err := br.Call("termSubscribe", map[string]any{"termId": info.ID}, 15*time.Second); err != nil {
+			return termCreatedMsg{err: err}
+		}
+		info.Name = name
+		return termCreatedMsg{term: &daemonTerm{info: info, popup: popup}, back: back}
+	}
+}
+
+// adopt installs a freshly created terminal in the model.
+func (m *Model) adopt(t *daemonTerm, back string) tea.Cmd {
+	if t.emu == nil {
+		w, h := m.termTabSize()
+		if t.popup != paneTab {
+			bw, bh := m.paneBox()
+			w, h = bw-2, bh-3
+		}
+		t.emu, t.w, t.h = vt.NewSafeEmulator(max(2, w), max(2, h)), w, h
+	}
+	m.terms[t.info.ID] = t
+	m.termOwned[t.info.ID] = true
+	if pending := m.termPend[t.info.ID]; len(pending) > 0 {
+		t.write(pending)
+		delete(m.termPend, t.info.ID)
+	}
+	switch t.popup {
+	case paneTab:
+		m.termTabs[t.info.WorkspaceID] = append(m.termTabs[t.info.WorkspaceID], t.info.ID)
+		m.openTermTab(t.info.ID)
+	default:
+		m.panes[paneID{t.popup, t.info.Cwd}] = t
+		m.overlay, m.paneShown = ovPane, paneID{t.popup, t.info.Cwd}
+		if m.focus == focusInput {
+			m.focus = focusList
+			m.input.Blur()
+		}
+	}
+	m.resizeTerms()
+	return nil
+}
+
+// closeTerm kills a terminal and forgets it.
+func (m *Model) closeTerm(id string) tea.Cmd {
+	t := m.terms[id]
+	if t == nil {
+		return nil
+	}
+	t.dead = true
+	delete(m.terms, id)
+	delete(m.termPend, id)
+	delete(m.termOwned, id)
+	for key, p := range m.panes {
+		if p.info.ID == id {
+			delete(m.panes, key)
+		}
+	}
+	for ws, ids := range m.termTabs {
+		out := ids[:0]
+		for _, tid := range ids {
+			if tid != id {
+				out = append(out, tid)
+			}
+		}
+		m.termTabs[ws] = out
+	}
+	if m.selTerm == id {
+		m.selTerm = ""
+		return m.selectLastChat() // the cmd kills the terminal too, so it has to go here
+	}
+	if p := m.panes[paneID{t.kind(), t.info.Cwd}]; p != nil && p.info.ID == id {
+		m.overlay = ovNone
+	}
+	return m.call("", "termKill", map[string]any{"termId": id})
+}
+
+// termAt is the terminal a pane shows.
+func (m Model) termAt(id paneID) *daemonTerm { return m.panes[id] }
+
+// termInput sends typed text to a terminal.
+func (m *Model) termInput(id, data string) {
+	m.notify("termInput", map[string]any{"termId": id, "data": data})
+}
+
+// notify sends an op without waiting for its answer, which is what input,
+// resize and mouse events need.
+func (m *Model) notify(op string, fields map[string]any) {
+	if m.br == nil {
+		return
+	}
+	m.br.Notify(op, fields)
+}
+
+// handleTermMsg folds the bridge's terminal messages into the model.
+func (m *Model) handleTermMsg(msg BridgeMsg) tea.Cmd {
+	switch msg.Type {
+	case "term":
+		data, err := base64.StdEncoding.DecodeString(msg.Chunk)
+		if err != nil {
+			return nil
+		}
+		t := m.terms[msg.TermID]
+		if t == nil {
+			// the replay arrives before the create is answered: keep it for adopt
+			m.termPend[msg.TermID] = append(m.termPend[msg.TermID], data...)
+			if len(m.termPend[msg.TermID]) > 1<<20 {
+				m.termPend[msg.TermID] = m.termPend[msg.TermID][len(m.termPend[msg.TermID])-1<<19:]
+			}
+			return nil
+		}
+		t.write(data)
+		return nil
+	case "term_exit":
+		if t := m.terms[msg.TermID]; t != nil && t.popup != paneTab {
+			t.dead = true
+			delete(m.terms, msg.TermID)
+			for key, p := range m.panes {
+				if p == t {
+					delete(m.panes, key)
+					if m.overlay == ovPane && m.paneShown == key {
+						m.overlay = ovNone
+					}
+					m.setStatus(t.info.Name+" closed", false)
+				}
+			}
+			return nil
+		}
+		m.closeTerm(msg.TermID)
+		return nil
+	case "terminals":
+		return m.syncTerms(msg.Terminals)
+	}
+	return nil
+}
+
+// syncTerms reconciles the daemon's terminal list with the tabs: terminals from
+// elsewhere become tabs, ones that are gone drop out, and the popups keep their
+// own pane.
+func (m *Model) syncTerms(list []TermInfo) tea.Cmd {
+	seen := map[string]bool{}
+	for _, info := range list {
+		seen[info.ID] = true
+		if t := m.terms[info.ID]; t != nil {
+			t.info = info
+			continue
+		}
+		if info.WorkspaceID == "" || m.termOwned[info.ID] {
+			continue
+		}
+		t := &daemonTerm{info: info, popup: paneTab}
+		m.terms[info.ID] = t
+		m.termTabs[info.WorkspaceID] = append(m.termTabs[info.WorkspaceID], info.ID)
+	}
+	for id, t := range m.terms {
+		if seen[id] || t.popup != paneTab {
+			continue
+		}
+		delete(m.terms, id)
+		for ws, ids := range m.termTabs {
+			out := ids[:0]
+			for _, tid := range ids {
+				if tid != id {
+					out = append(out, tid)
+				}
+			}
+			m.termTabs[ws] = out
+		}
+		if m.selTerm == id {
+			m.selTerm = ""
+			m.selectLastChat()
+		}
+	}
+	return nil
+}
+
+// openTermTab focuses a terminal tab in the workspace that owns it.
+func (m *Model) openTermTab(id string) {
+	t := m.terms[id]
+	if t == nil {
+		return
+	}
+	if t.info.WorkspaceID != "" && t.info.WorkspaceID != m.selWS {
+		m.selWS = t.info.WorkspaceID
+		m.rebuildRows()
+	}
+	if cur := m.currentKey(); cur != "" {
+		m.lastTab[m.selWS] = cur
+	}
+	m.selTerm, m.selSub = id, nil
+	if m.focus == focusInput {
+		m.focus = focusList
+		m.input.Blur()
+	}
+	m.resizeTerms()
+}
+
+// selectLastChat returns to the agent tab the terminal was opened from.
+func (m *Model) selectLastChat() tea.Cmd {
+	if key := m.lastTab[m.selWS]; key != "" && !strings.HasPrefix(key, "term:") {
+		return m.selectTab(key)
+	}
+	return nil
+}
+
+// leaveTermTab hands the keyboard back to the chat.
+func (m *Model) leaveTermTab() tea.Cmd {
+	m.selTerm = ""
+	return m.selectLastChat()
+}
+
+// newTermTab opens a shell as a tab in the selected workspace.
+func (m *Model) newTermTab() tea.Cmd {
+	if m.selWS == "" {
+		m.setStatus("Open a workspace first", true)
+		return nil
+	}
+	return m.openTerm(m.selWS, m.workspaceDir(), m.nextTermName(), "", nil, paneTab, m.currentKey())
+}
+
+// nextTermName numbers new shells after the ones the workspace already has, so
+// terminals made by earlier runs keep their names.
+func (m Model) nextTermName() string {
+	used := map[string]bool{}
+	for _, id := range m.termTabs[m.selWS] {
+		used[m.termName(id)] = true
+	}
+	for n := 1; ; n++ {
+		if name := fmt.Sprintf("terminal %d", n); !used[name] {
+			return name
+		}
+	}
+}
+
+// termName is what the tab bar calls a terminal.
+func (m Model) termName(id string) string {
+	if t := m.terms[id]; t != nil && t.info.Name != "" {
+		return t.info.Name
+	}
+	return "terminal"
+}
+
+// termTabView draws a terminal in the main column, under the workspace header.
+func (m Model) termTabView(t *daemonTerm, head string, w, h int) string {
+	lines := t.screenLines(t.w, t.h)
+	title := sAccent.Render(" "+t.info.Name) + sMuted.Render(" · "+shortHome(t.info.Cwd))
+	keys := sMuted.Render("ctrl+w close · ctrl+\\ back to the chat ")
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).
+		Render(rightAlign(title, keys, max(20, w-4)) + "\n" + strings.Join(lines, "\n"))
+	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(head + "\n" + box)
+}
+
+// screenLines renders the emulator, clipped to its size and padded to fill it.
+func (t *daemonTerm) screenLines(w, h int) []string {
+	if t.emu == nil {
+		return nil
+	}
+	lines := strings.Split(t.emu.Render(), "\n")
+	if len(lines) > h {
+		lines = lines[:h]
+	}
+	for len(lines) < h {
+		lines = append(lines, "")
+	}
+	if !t.emu.CursorHidden() {
+		c := t.emu.CursorPosition()
+		if c.Y >= 0 && c.Y < len(lines) && c.X >= 0 && c.X < w {
+			line := lines[c.Y]
+			under := ansi.Strip(ansi.Cut(line, c.X, c.X+1))
+			if under == "" {
+				under = " "
+			}
+			lines[c.Y] = ansi.Cut(line, 0, c.X) + "\x1b[0;7m" + under + "\x1b[0m" + ansi.Cut(line, c.X+1, w)
+		}
+	}
+	for i, l := range lines {
+		lines[i] = ansi.Truncate(l, w, "") + "\x1b[0m" + strings.Repeat(" ", max(0, w-ansi.StringWidth(l)))
+	}
+	return lines
+}
+
+// termMouse forwards a click into a terminal, at the cell the terminal draws it.
+func (m *Model) termMouse(t *daemonTerm, ox, oy int, msg tea.MouseMsg) {
+	if t == nil || t.dead {
+		return
+	}
+	x, y := msg.X-ox, msg.Y-oy
+	if x < 0 || y < 0 || x >= t.w || y >= t.h {
+		return
+	}
+	btn := map[tea.MouseButton]int{
+		tea.MouseButtonLeft: 0, tea.MouseButtonMiddle: 1, tea.MouseButtonRight: 2,
+		tea.MouseButtonWheelUp: 64, tea.MouseButtonWheelDown: 65,
+	}[msg.Button]
+	if tea.MouseEvent(msg).IsWheel() {
+		m.notify("termMouse", map[string]any{"termId": t.info.ID, "row": y, "col": x, "button": btn, "action": "down"})
+		return
+	}
+	action := map[tea.MouseAction]string{tea.MouseActionPress: "down", tea.MouseActionRelease: "up", tea.MouseActionMotion: "move"}[msg.Action]
+	m.notify("termMouse", map[string]any{"termId": t.info.ID, "row": y, "col": x, "button": btn, "action": action})
+}
+
+// termKeyBytes is what a key press sends to a program in a terminal. ok is false
+// for keys the emulator has to encode itself, the cursor and function keys.
+func termKeyBytes(k tea.KeyMsg) (seq string, code rune, ok bool) { return paneKeySeq(k) }
+
+// sendKey hands one key press to a terminal's program.
+func (m *Model) sendKey(t *daemonTerm, k tea.KeyMsg) {
+	if k.Paste {
+		m.termInput(t.info.ID, string(k.Runes))
+		return
+	}
+	seq, code, ok := termKeyBytes(k)
+	if !ok {
+		var mod uv.KeyMod
+		if k.Alt {
+			mod = uv.ModAlt
+		}
+		t.emu.SendKey(uv.KeyPressEvent{Code: code, Mod: mod})
+		return
+	}
+	if seq != "" {
+		m.termInput(t.info.ID, seq)
+	}
+}

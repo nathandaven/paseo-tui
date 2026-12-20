@@ -159,15 +159,20 @@ type Model struct {
 	menu           *ActionMenu
 	projForm       *ProjectForm
 	renaming       *renameForm
-	panes          map[paneID]*termPane  // floating terminal panes (e editor, F files) per workspace, also while hidden
-	question       *questionForm         // the open answer form of an agent's question
-	askPlans       map[string]*askPlan   // agent -> an Oh My Pi question being answered round by round
-	ompChecked     map[string]ompChecked // agent -> options its Oh My Pi multiple choice has checked so far
-	history        *historyList          // History (H): all agents, archived ones included
-	usage          *usagePanel           // Plan usage (U), kept between openings
-	paneShown      paneID                // which one ovPane shows
-	pendingNewForm *NewAgentForm         // New workspace form waiting for "+ Add project…" to finish
-	detailsScroll  int                   // scroll offset of the details panel
+	panes          map[paneID]*daemonTerm // floating panes (e, F, L) per workspace directory, also while hidden
+	terms          map[string]*daemonTerm // every terminal the TUI knows, popups and tabs
+	termTabs       map[string][]string    // workspace id -> terminal tabs, in opening order
+	selTerm        string                 // the terminal tab in the main column, if one is
+	termPend       map[string][]byte      // output that arrived before its terminal was created
+	termOwned      map[string]bool        // terminals this TUI made: panes and its own tabs
+	question       *questionForm          // the open answer form of an agent's question
+	askPlans       map[string]*askPlan    // agent -> an Oh My Pi question being answered round by round
+	ompChecked     map[string]ompChecked  // agent -> options its Oh My Pi multiple choice has checked so far
+	history        *historyList           // History (H): all agents, archived ones included
+	usage          *usagePanel            // Plan usage (U), kept between openings
+	paneShown      paneID                 // which one ovPane shows
+	pendingNewForm *NewAgentForm          // New workspace form waiting for "+ Add project…" to finish
+	detailsScroll  int                    // scroll offset of the details panel
 	drag           dragTarget
 	modelCache     map[string][]ModelInfo // provider -> models
 	vpLines        []string               // rendered transcript lines, for mouse selection
@@ -229,7 +234,11 @@ func NewModel(cfg BridgeConfig) Model {
 		subTabs:    map[string][]tabItem{},
 		hist:       loadHistory(),
 		modelCache: map[string][]ModelInfo{},
-		panes:      map[paneID]*termPane{},
+		panes:      map[paneID]*daemonTerm{},
+		terms:      map[string]*daemonTerm{},
+		termTabs:   map[string][]string{},
+		termPend:   map[string][]byte{},
+		termOwned:  map[string]bool{},
 		commands:   map[string][]slashCommand{},
 		cmdLoading: map[string]bool{},
 		cmdErr:     map[string]string{},
@@ -330,6 +339,8 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 	case "exit":
 		m.connected = false
 		m.setStatus(b.Message+" — restarting…", true)
+	case "term", "term_exit", "terminals":
+		return m.handleTermMsg(b)
 	case "agents":
 		m.loaded = true
 		hadPerm := m.permHeight()
@@ -629,6 +640,9 @@ func (m *Model) selectWorkspace(wsID, agentID string) tea.Cmd {
 
 // currentKey identifies the focused tab (agent id, or "sub:parent/sub").
 func (m *Model) currentKey() string {
+	if m.selTerm != "" {
+		return tabItem{termID: m.selTerm}.key()
+	}
 	if m.selSub != nil {
 		return tabItem{sub: m.selSub}.key()
 	}
@@ -640,6 +654,11 @@ func (m *Model) selectTab(agentID string) tea.Cmd {
 }
 
 func (m *Model) selectItem(t tabItem) tea.Cmd {
+	if t.termID != "" {
+		m.openTermTab(t.termID)
+		return nil
+	}
+	m.selTerm = ""
 	if t.key() != "" && m.selWS != "" {
 		m.lastTab[m.selWS] = t.key()
 	}
@@ -676,6 +695,11 @@ func (m *Model) tabs() []tabItem {
 	for _, t := range m.subTabs[m.selWS] {
 		if t.sub != nil || m.agentByID(t.agentID) != nil {
 			out = append(out, t)
+		}
+	}
+	for _, id := range m.termTabs[m.selWS] {
+		if m.terms[id] != nil {
+			out = append(out, tabItem{termID: id})
 		}
 	}
 	return out
@@ -859,6 +883,7 @@ func (m *Model) layout() {
 	m.vp.Height = max(3, vpH)
 	m.render.SetWidth(rightW - 2)
 	m.refreshViewport()
+	m.resizeTerms()
 	if m.palette != nil {
 		m.palette.SetSize(m.width, m.height)
 	}
@@ -1032,10 +1057,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		for _, p := range m.runningPanes() {
-			w, h := m.paneBox()
-			p.resize(w-2, h-3)
-		}
 		m.layout()
 		if m.form != nil {
 			m.form.SetSize(m.width, m.height)
@@ -1188,24 +1209,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case paneOutputMsg:
-		if msg.p != m.panes[msg.p.id()] {
-			return m, nil
-		}
-		return m, waitPane(msg.p)
-
-	case paneExitMsg:
-		if msg.p != m.panes[msg.p.id()] {
-			return m, nil
-		}
-		delete(m.panes, msg.p.id())
-		if m.overlay == ovPane && m.paneShown == msg.p.id() {
-			m.overlay = ovNone
-		}
+	case termCreatedMsg:
 		if msg.err != nil {
-			m.setStatus(msg.p.name+" exited: "+msg.err.Error(), true)
+			m.setStatus(msg.err.Error(), true)
+			return m, nil
 		}
-		return m, nil
+		return m, m.adopt(msg.term, msg.back)
 
 	case forkContextMsg:
 		if f := m.form; f != nil && f.fork == msg.src {
@@ -1305,6 +1314,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.paneMouse(msg)
 			return m, nil
 		}
+		if m.overlay == ovNone && m.selTerm != "" {
+			if t := m.terms[m.selTerm]; t != nil {
+				x, y := msg.X-m.sidebarW()-1, msg.Y-m.headLines()-1
+				if x >= 0 && x < m.mainW() && y >= 0 {
+					m.termMouse(t, m.sidebarW()+1, m.headLines()+1, msg)
+					return m, nil
+				}
+			}
+		}
 		if m.overlay == ovHelp && tea.MouseEvent(msg).IsWheel() {
 			m.helpScroll += map[bool]int{true: -3, false: 3}[msg.Button == tea.MouseButtonWheelUp]
 			m.helpScroll = min(max(0, m.helpScroll), m.helpMaxScroll())
@@ -1369,6 +1387,18 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == ovPane { // the pane's program gets every key
 		m.paneKey(k)
 		return m, nil
+	}
+	if m.selTerm != "" && m.overlay == ovNone { // so does a focused terminal tab
+		switch k.String() {
+		case "ctrl+w":
+			return m, m.closeTerm(m.selTerm)
+		case "ctrl+\\":
+			return m, m.leaveTermTab()
+		}
+		if t := m.terms[m.selTerm]; t != nil {
+			m.sendKey(t, k)
+			return m, nil
+		}
 	}
 	if k.String() == "ctrl+c" {
 		if m.overlay == ovConfirm && m.conf.quit { // a second ctrl+c confirms
@@ -1772,6 +1802,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openPane(paneFiles)
 	case "L":
 		return m.openPane(paneGit)
+	case "T":
+		return m, m.newTermTab()
 	case "u":
 		if m.selectedID != "" {
 			parent := m.selectedID
@@ -2157,7 +2189,7 @@ func (m Model) quit(key string) (tea.Model, tea.Cmd) {
 	if ps := m.runningPanes(); len(ps) > 0 {
 		var names []string
 		for _, p := range ps {
-			names = append(names, p.name+" ("+filepath.Base(p.dir)+")")
+			names = append(names, p.info.Name+" ("+filepath.Base(p.info.Cwd)+")")
 		}
 		q = fmt.Sprintf("Quit paseo-tui? %s still running in the background and will close too.\n\nUnsaved changes there are lost.",
 			strings.Join(names, ", ")+map[bool]string{true: " is", false: " are"}[len(names) == 1])
@@ -2173,7 +2205,9 @@ func (m *Model) shutdown() {
 		m.br.Close()
 	}
 	for _, p := range m.runningPanes() {
-		p.kill()
+		if m.br != nil {
+			_, _ = m.br.Call("termKill", map[string]any{"termId": p.info.ID}, 500*time.Millisecond)
+		}
 	}
 }
 
@@ -2457,14 +2491,14 @@ func (m Model) viewFooter() string {
 		// this workspace's hidden panes, and how many other workspaces have some open
 		dir, elsewhere := m.workspaceDir(), 0
 		for _, p := range ps {
-			if p.dir != dir {
+			if p.info.Cwd != dir {
 				elsewhere++
 				continue
 			}
 			if right != "" {
 				right += sMuted.Render(" · ")
 			}
-			right += sAccent.Render(paneKeys[p.kind]) + sMuted.Render(" "+p.name)
+			right += sAccent.Render(paneKeys[p.popup]) + sMuted.Render(" "+p.info.Name)
 		}
 		if elsewhere > 0 {
 			if right != "" {
@@ -2500,6 +2534,12 @@ func (m Model) viewMain(h int) string {
 	}
 
 	head := m.viewHead(v, w)
+
+	if m.selTerm != "" {
+		if t := m.terms[m.selTerm]; t != nil {
+			return m.termTabView(t, head, w, h)
+		}
+	}
 
 	if a == nil {
 		msg := sMuted.Render("No agents in this workspace yet.") + "\n\n" + sBold.Render("Press n to start one here.")
@@ -2745,6 +2785,8 @@ func (m Model) tabLayout(v *wsView, w int) (string, []tabSpan) {
 				b, name = sub.bucket(), sub.label()
 			}
 			name = "↳ " + truncate(name, maxLabel)
+		} else if it.termID != "" {
+			closable, b, name = true, bDone, ">_ "+truncate(m.termName(it.termID), maxLabel)
 		} else if a := m.agentByID(it.agentID); a != nil {
 			b, name = agentBucket(a.Snap), truncate(agentLabel(*a), maxLabel)
 			if childOf(*a) != "" {
@@ -2869,6 +2911,9 @@ func (m Model) modelBadge() string {
 
 // closeTab closes a subagent tab (focused or not); agent tabs can't be closed.
 func (m *Model) closeTab(t tabItem) tea.Cmd {
+	if t.termID != "" {
+		return m.closeTerm(t.termID)
+	}
 	if t.key() == m.currentKey() {
 		return m.closeSubTab()
 	}

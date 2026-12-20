@@ -69,13 +69,18 @@ func (s *ProviderSub) bucket() bucket {
 // subRef identifies a provider subagent tab.
 type subRef struct{ ParentID, SubID string }
 
-// tabItem is one tab: an agent (root or Paseo child) or a provider subagent.
+// tabItem is one tab: an agent (root or Paseo child), a provider subagent, or a
+// terminal.
 type tabItem struct {
 	agentID string
 	sub     *subRef
+	termID  string
 }
 
 func (t tabItem) key() string {
+	if t.termID != "" {
+		return "term:" + t.termID
+	}
 	if t.sub != nil {
 		return "sub:" + t.sub.ParentID + "/" + t.sub.SubID
 	}

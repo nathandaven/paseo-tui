@@ -1,8 +1,15 @@
 package main
 
+// Floating terminal panes: e runs your editor, F a file manager, L lazygit. The
+// program runs on the daemon, in the workspace's directory, so a pane works the
+// same whatever machine the daemon is on. Its screen is drawn in a box over
+// the UI while agents keep updating behind it. Every key goes to the program.
+// ctrl+\ hides the pane, and it keeps running, so the same key brings it back.
+// The pane goes away when the program exits or its terminal is killed. Each
+// workspace directory has its own panes, so switching workspaces never shows
+// another one's.
+
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,18 +20,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
-	"github.com/charmbracelet/x/xpty"
 )
-
-// Floating terminal panes: a program runs in a pseudo-terminal in the open
-// workspace's directory and is drawn in a box over the UI, while agents keep
-// updating behind it. e runs your editor, F a file manager and L lazygit. Every
-// key goes to the program; ctrl+\ hides the pane (the program keeps running and
-// the same key brings it back), and quitting the program closes it. Each
-// workspace directory has its own panes, so switching workspaces never shows
-// another one's.
 
 type paneKind int
 
@@ -32,34 +28,15 @@ const (
 	paneEditor paneKind = iota // e
 	paneFiles                  // F
 	paneGit                    // L, lazygit
+	paneTab                    // T, a terminal tab instead of a floating pane
 )
 
-var paneKeys = [...]string{paneEditor: "e", paneFiles: "F", paneGit: "L"}
+var paneKeys = [...]string{paneEditor: "e", paneFiles: "F", paneGit: "L", paneTab: ""}
 
 // paneID identifies a pane: one of each kind per workspace directory.
 type paneID struct {
 	kind paneKind
 	dir  string
-}
-
-type termPane struct {
-	kind  paneKind
-	pty   xpty.Pty
-	cmd   *exec.Cmd
-	emu   *vt.SafeEmulator
-	name  string // program, for the header
-	dir   string
-	w, h  int           // emulator size in cells
-	dirty chan struct{} // the screen changed
-	done  chan error    // the program exited
-}
-
-func (p *termPane) id() paneID { return paneID{p.kind, p.dir} }
-
-type paneOutputMsg struct{ p *termPane }
-type paneExitMsg struct {
-	p   *termPane
-	err error
 }
 
 // firstInstalled returns the first command whose program is on the PATH.
@@ -77,138 +54,36 @@ func firstInstalled(cmds ...string) []string {
 // filesManagers are the terminal file managers F looks for, in order.
 var filesManagers = []string{"ranger", "yazi", "lf", "nnn"}
 
-// paneCommand is the program for a pane: the one set in the settings, else the
-// first one installed.
-func paneCommand(kind paneKind, prefs *Config) ([]string, error) {
-	if kind == paneGit {
-		if argv := firstInstalled("lazygit"); argv != nil {
-			return argv, nil
+// paneProgram is what a pane runs on the daemon: the command set in the
+// settings, else the first default the machine has. The daemon starts it, so the
+// check runs here and the program has to exist where the workspace lives.
+func paneProgram(kind paneKind, prefs *Config, dir string) (name string, command string, args []string) {
+	switch kind {
+	case paneGit:
+		return "lazygit", "lazygit", nil
+	case paneFiles:
+		if set := strings.TrimSpace(prefs.Tools.FileManager); set != "" {
+			argv := strings.Fields(set)
+			return filepath.Base(argv[0]), argv[0], argv[1:]
 		}
-		return nil, errors.New("lazygit is not installed")
-	}
-	set := prefs.Tools.Editor
-	if kind == paneFiles {
-		set = prefs.Tools.FileManager
-	}
-	if strings.TrimSpace(set) != "" {
-		if argv := firstInstalled(set); argv != nil {
-			return argv, nil
-		}
-		return nil, fmt.Errorf("%s (from the settings) is not installed", strings.Fields(set)[0])
-	}
-	if kind == paneFiles {
 		if argv := firstInstalled(filesManagers...); argv != nil {
-			return argv, nil
+			return argv[0], argv[0], argv[1:]
 		}
-		return nil, errors.New("no terminal file manager found")
+		return "files", "sh", []string{"-lc", "ls -A"}
+	}
+	if set := strings.TrimSpace(prefs.Tools.Editor); set != "" {
+		argv := strings.Fields(set)
+		return filepath.Base(argv[0]), argv[0], argv[1:]
 	}
 	if argv := firstInstalled(os.Getenv("VISUAL"), os.Getenv("EDITOR"), "nvim", "vim", "vi"); argv != nil {
-		return argv, nil
+		return argv[0], argv[0], argv[1:]
 	}
-	return nil, errors.New("no editor found: set $EDITOR")
-}
-
-func startPane(kind paneKind, argv []string, dir string, w, h int) (*termPane, error) {
-	pty, err := xpty.NewPty(w, h)
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(argv[0], append(argv[1:], ".")...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
-	ownTerminal(cmd)
-	if err := pty.Start(cmd); err != nil {
-		_ = pty.Close()
-		return nil, fmt.Errorf("%s: %w", argv[0], err)
-	}
-	p := &termPane{
-		kind: kind, pty: pty, cmd: cmd, emu: vt.NewSafeEmulator(w, h),
-		name: filepath.Base(argv[0]), dir: dir, w: w, h: h,
-		dirty: make(chan struct{}, 1), done: make(chan error, 1),
-	}
-	go func() { // program output -> screen
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := pty.Read(buf)
-			if n > 0 {
-				_, _ = p.emu.Write(buf[:n])
-				select {
-				case p.dirty <- struct{}{}:
-				default:
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	go func() { // keys and terminal replies -> program
-		buf := make([]byte, 4096)
-		for {
-			n, err := p.emu.Read(buf)
-			if n > 0 {
-				_, _ = pty.Write(buf[:n])
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	go func() {
-		err := xpty.WaitProcess(context.Background(), cmd)
-		_ = p.emu.Close()
-		_ = pty.Close()
-		p.done <- err
-	}()
-	return p, nil
-}
-
-func waitPane(p *termPane) tea.Cmd {
-	return func() tea.Msg {
-		select {
-		case <-p.dirty:
-			return paneOutputMsg{p}
-		case err := <-p.done:
-			return paneExitMsg{p, err}
-		}
-	}
-}
-
-func (p *termPane) resize(w, h int) {
-	if w == p.w && h == p.h {
-		return
-	}
-	p.w, p.h = w, h
-	p.emu.Resize(w, h)
-	_ = p.pty.Resize(w, h)
-}
-
-// kill ends the program; used when paseo-tui quits.
-func (p *termPane) kill() {
-	if p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-	}
-}
-
-// runningPanes lists the panes whose program is still running, shown or hidden,
-// in a stable order: by directory, editor before files.
-func (m Model) runningPanes() []*termPane {
-	out := make([]*termPane, 0, len(m.panes))
-	for _, p := range m.panes {
-		out = append(out, p)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].dir != out[j].dir {
-			return out[i].dir < out[j].dir
-		}
-		return out[i].kind < out[j].kind
-	})
-	return out
+	return "editor", "sh", []string{"-lc", "ls -A"}
 }
 
 // ---------- geometry ----------
 
-// paneBox is the pane's outer size; the emulator gets it minus the border and header row.
+// paneBox is the pane's outer size. The emulator gets it minus the border and the header row.
 func (m Model) paneBox() (w, h int) {
 	w = min(m.width-2, max(40, m.width*92/100))
 	h = min(m.height-2, max(10, m.height*90/100))
@@ -221,60 +96,48 @@ func (m Model) paneOrigin() (x, y int) {
 	return max(0, (m.width-w)/2) + 1, max(0, (m.height-h)/2) + 2
 }
 
-// openPane shows this workspace's pane of this kind, starting its program in the
-// workspace's directory when it isn't running yet.
+// openPane shows this workspace's pane of this kind, creating the terminal when
+// it isn't running yet.
 func (m *Model) openPane(kind paneKind) (tea.Model, tea.Cmd) {
-	argv, err := paneCommand(kind, m.prefs)
-	if kind == paneFiles && err != nil && strings.TrimSpace(m.prefs.Tools.FileManager) == "" {
-		// no terminal file manager: show the directory in Finder / Explorer / Files instead
-		mm, c := m.openInFiles()
-		mod := mm.(Model)
-		if !mod.isErr {
-			mod.setStatus(mod.status+" · install "+strings.Join(filesManagers, ", ")+" to browse in a pane", false)
-		}
-		return mod, c
-	}
-	dir, ok := m.localWorkspaceDir()
-	if !ok {
+	dir := m.workspaceDir()
+	if dir == "" {
+		m.setStatus("Open a workspace first", true)
 		return *m, nil
 	}
-	w, h := m.paneBox()
 	id := paneID{kind, dir}
-	if p := m.panes[id]; p != nil { // still running: bring it back
-		p.resize(w-2, h-3)
+	if t := m.panes[id]; t != nil && !t.dead { // still running: bring it back
+		w, h := m.paneBox()
 		m.overlay, m.paneShown = ovPane, id
+		m.resizeTerm(t, w-2, h-3)
+		if m.focus == focusInput {
+			m.focus = focusList
+			m.input.Blur()
+		}
 		return *m, nil
 	}
-	if err != nil {
-		m.setStatus(err.Error(), true)
-		return *m, nil
-	}
-	p, err := startPane(kind, argv, dir, w-2, h-3)
-	if err != nil {
-		m.setStatus(err.Error(), true)
-		return *m, nil
-	}
-	m.panes[id] = p
-	m.overlay, m.paneShown = ovPane, id
-	if m.focus == focusInput {
-		m.focus = focusList
-		m.input.Blur()
-	}
-	return *m, waitPane(p)
+	name, command, args := paneProgram(kind, m.prefs, dir)
+	return *m, m.openTerm(m.selWS, dir, name, command, args, kind, m.currentKey())
 }
 
 // ---------- input ----------
 
-// paneKey sends a key to the shown pane's program; ctrl+\ hides the pane instead.
+// paneKey sends a key to the shown pane's program. ctrl+\ hides the pane instead.
 func (m *Model) paneKey(k tea.KeyMsg) {
 	p := m.panes[m.paneShown]
-	if k.Type == tea.KeyCtrlBackslash {
+	if p == nil {
 		m.overlay = ovNone
-		m.setStatus(p.name+" hidden; "+paneKeys[p.kind]+" brings it back", false)
 		return
 	}
-	p.sendKey(k)
+	if k.Type == tea.KeyCtrlBackslash {
+		m.overlay = ovNone
+		m.setStatus(p.info.Name+" hidden; "+paneKeys[p.kind()]+" brings it back", false)
+		return
+	}
+	m.sendKey(p, k)
 }
+
+// kind is the pane a terminal serves.
+func (t *daemonTerm) kind() paneKind { return t.popup }
 
 // final bytes of the xterm sequences for modified cursor, editing and function keys
 var paneKeyCSI = map[string]string{
@@ -340,89 +203,45 @@ func paneKeySeq(k tea.KeyMsg) (seq string, code rune, ok bool) {
 	return fmt.Sprintf("\x1b[1;%d%s", mod, final), 0, true
 }
 
-func (p *termPane) sendKey(k tea.KeyMsg) {
-	if k.Paste {
-		p.emu.Paste(string(k.Runes))
-		return
-	}
-	seq, code, ok := paneKeySeq(k)
-	if !ok {
-		var mod uv.KeyMod
-		if k.Alt {
-			mod = uv.ModAlt
-		}
-		p.emu.SendKey(uv.KeyPressEvent{Code: code, Mod: mod})
-		return
-	}
-	if seq != "" {
-		p.emu.SendText(seq)
-	}
-}
-
-// paneMouse forwards mouse events inside the shown pane (the emulator drops
-// them unless the program asked for mouse reporting).
+// paneMouse forwards mouse events inside the shown pane (the program gets them
+// when it asked the terminal for mouse reporting).
 func (m *Model) paneMouse(msg tea.MouseMsg) {
 	p := m.panes[m.paneShown]
-	ox, oy := m.paneOrigin()
-	x, y := msg.X-ox, msg.Y-oy
-	if x < 0 || y < 0 || x >= p.w || y >= p.h {
+	if p == nil {
 		return
 	}
-	var mod uv.KeyMod
-	if msg.Alt {
-		mod |= uv.ModAlt
-	}
-	if msg.Ctrl {
-		mod |= uv.ModCtrl
-	}
-	if msg.Shift {
-		mod |= uv.ModShift
-	}
-	btn := map[tea.MouseButton]uv.MouseButton{
-		tea.MouseButtonLeft: uv.MouseLeft, tea.MouseButtonMiddle: uv.MouseMiddle, tea.MouseButtonRight: uv.MouseRight,
-		tea.MouseButtonWheelUp: uv.MouseWheelUp, tea.MouseButtonWheelDown: uv.MouseWheelDown,
-		tea.MouseButtonWheelLeft: uv.MouseWheelLeft, tea.MouseButtonWheelRight: uv.MouseWheelRight,
-	}[msg.Button]
-	ev := uv.Mouse{X: x, Y: y, Button: btn, Mod: mod}
-	switch {
-	case tea.MouseEvent(msg).IsWheel():
-		p.emu.SendMouse(uv.MouseWheelEvent(ev))
-	case msg.Action == tea.MouseActionPress:
-		p.emu.SendMouse(uv.MouseClickEvent(ev))
-	case msg.Action == tea.MouseActionRelease:
-		p.emu.SendMouse(uv.MouseReleaseEvent(ev))
-	case msg.Action == tea.MouseActionMotion:
-		p.emu.SendMouse(uv.MouseMotionEvent(ev))
-	}
+	ox, oy := m.paneOrigin()
+	m.termMouse(p, ox, oy, msg)
 }
 
 // ---------- view ----------
 
 func (m Model) paneView() string {
 	p := m.panes[m.paneShown]
-	lines := strings.Split(p.emu.Render(), "\n")
-	if len(lines) > p.h {
-		lines = lines[:p.h]
+	if p == nil {
+		return ""
 	}
-	for len(lines) < p.h {
-		lines = append(lines, "")
-	}
-	if !p.emu.CursorHidden() {
-		c := p.emu.CursorPosition()
-		if c.Y >= 0 && c.Y < len(lines) && c.X >= 0 && c.X < p.w {
-			line := lines[c.Y]
-			under := ansi.Strip(ansi.Cut(line, c.X, c.X+1))
-			if under == "" {
-				under = " "
-			}
-			lines[c.Y] = ansi.Cut(line, 0, c.X) + "\x1b[0;7m" + under + "\x1b[0m" + ansi.Cut(line, c.X+1, p.w)
-		}
-	}
-	for i, l := range lines {
-		lines[i] = ansi.Truncate(l, p.w, "") + "\x1b[0m" + strings.Repeat(" ", max(0, p.w-ansi.StringWidth(l)))
-	}
-	header := rightAlign(sAccent.Render(" "+p.name)+sMuted.Render(" · "+shortHome(p.dir)),
-		sMuted.Render("ctrl+\\ hide · quit "+p.name+" to close "), p.w)
+	lines := p.screenLines(p.w, p.h)
+	header := rightAlign(sAccent.Render(" "+p.info.Name)+sMuted.Render(" · "+shortHome(p.info.Cwd)),
+		sMuted.Render("ctrl+\\ hide · quit "+p.info.Name+" to close "), p.w)
 	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).
 		Render(header + "\n" + strings.Join(lines, "\n"))
+}
+
+// runningPanes lists the panes still running, shown or hidden, in a stable
+// order: by directory, editor before files before lazygit.
+func (m Model) runningPanes() []*daemonTerm {
+	out := make([]*daemonTerm, 0, len(m.panes))
+	for _, p := range m.panes {
+		if !p.dead {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].info.Cwd != out[j].info.Cwd {
+			return out[i].info.Cwd < out[j].info.Cwd
+		}
+		return out[i].popup < out[j].popup
+	})
+	return out
 }

@@ -51,7 +51,10 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
 - **Plan usage.** `U` shows every provider account's limits as the desktop does: session and weekly
   windows with countdowns to their reset, a warning when the pace runs out early, credits and balances.
 - **Peek at the code.** `e` opens the workspace in your editor, `F` in your file manager (ranger, yazi,
-  lf or nnn), in a pane floating over the UI while agents keep streaming behind it.
+  lf or nnn), `L` in lazygit, in a pane floating over the UI while agents keep streaming behind it.
+- **Terminals.** `T` opens a shell in the workspace as a tab beside the agents, and terminals the desktop
+  opened appear there too. They run on the daemon, so the same keys reach a workspace on another machine
+  over ssh. The panes and the tabs survive switching workspaces, and `ctrl+\` leaves a terminal tab.
 - **Make it yours.** `c` opens the settings: what to show on start, the default provider, model and
   thinking level for new agents, the header, model labels, workspace numbers, keyboard hints, scroll
   speed and more. They're saved to `config.toml`, and edits to that file apply while the app runs.
@@ -236,8 +239,9 @@ message box: `esc` leaves it, `i` or `enter` goes back in.
 | `U` | Plan usage, like the desktop's: each provider account's session and weekly limits, when they reset and whether the pace runs out first, credits and balances (`r` refreshes) |
 | `c` | Settings: start-up view, default provider, model and thinking level for new agents, header (branch, PR, diff), model label, workspace numbers, thinking and tool output, scroll speed, keyboard hints, quit confirmation, terminal title, update check, light or dark, editor and file manager. Saved to `config.toml` on every change |
 | `e` | Open the workspace in your editor in a floating pane: `$VISUAL`, `$EDITOR`, else nvim or vim (`ctrl+\` hides it, `e` brings it back, quitting the editor closes it). GUI editors need their terminal mode, e.g. `VISUAL="emacs -nw"` |
-| `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `F` brings it back). Without one, opens the directory in Finder, Explorer or the Linux file manager |
+| `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `F` brings it back); without one, it lists the directory |
 | `L` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `L` brings it back, quitting lazygit closes it) |
+| `T` | A shell in the workspace's directory, as a terminal tab beside the agents (`ctrl+\` goes back to the chat, `ctrl+w` closes it) |
 
 </details>
 

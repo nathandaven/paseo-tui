@@ -129,6 +129,7 @@ func NewPalette(m *Model) *Palette {
 		{"e", "Open the workspace in your editor", "e"},
 		{"F", files, "F"},
 		{"L", "Review and commit the workspace in lazygit", "L"},
+		{"T", "Terminal: a shell in this workspace, as a tab", "T"},
 		{"b", sidebar, "b"},
 		{"o", group, "o"},
 		{"m", "Agent settings: model, thinking, mode", "m"},

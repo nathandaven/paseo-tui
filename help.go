@@ -33,7 +33,7 @@ var helpSections = []helpSection{
 		{"[ / ] · tab", "previous / next agent tab (shift+tab back)"},
 		{"1 … 9", "jump to tab N (alt+1 … 9 while writing)"},
 		{"u", "subagents; open one as a ↳ tab"},
-		{"w · ctrl+w", "close a subagent tab (or click its ×)"},
+		{"w · ctrl+w", "close a subagent or terminal tab (or click its ×)"},
 	}},
 	{"Write", [][2]string{
 		{"i", "write to the agent (alt+enter adds a line)"},
@@ -63,7 +63,9 @@ var helpSections = []helpSection{
 		{"e", "the workspace in your editor, in a pane"},
 		{"F", "the workspace in a file manager, in a pane"},
 		{"L", "the workspace in lazygit, in a pane"},
-		{"ctrl+\\", "hide the pane (e / F / L bring it back)"},
+		{"T", "a shell in the workspace, as a terminal tab"},
+		{"ctrl+\\", "hide a pane (e / F / L bring it back) · leave a terminal tab"},
+		{"ctrl+w", "close the terminal tab"},
 	}},
 	{"Transcript", [][2]string{
 		{"J / K", "scroll"},

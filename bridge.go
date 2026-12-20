@@ -44,6 +44,9 @@ type BridgeMsg struct {
 	Error         string            `json:"error"`
 	Data          json.RawMessage   `json:"data"`
 	Payload       json.RawMessage   `json:"payload"`
+	TermID        string            `json:"termId"`
+	Chunk         string            `json:"chunk"`
+	Terminals     []TermInfo        `json:"terminals"`
 }
 
 type bridgeRes struct {
@@ -194,6 +197,21 @@ func (b *Bridge) read(r io.Reader) {
 }
 
 // Call sends a request and waits for its response.
+// Notify sends an op and ignores the answer, for input and resizes where waiting
+// would only add latency.
+func (b *Bridge) Notify(op string, fields map[string]any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.nextID++
+	req := map[string]any{"id": b.nextID, "op": op}
+	for k, v := range fields {
+		req[k] = v
+	}
+	if line, err := json.Marshal(req); err == nil {
+		_, _ = b.stdin.Write(append(line, '\n'))
+	}
+}
+
 func (b *Bridge) Call(op string, fields map[string]any, timeout time.Duration) (json.RawMessage, error) {
 	b.mu.Lock()
 	b.nextID++
