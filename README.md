@@ -51,7 +51,7 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
 - **Plan usage.** `U` shows every provider account's limits as the desktop does: session and weekly
   windows with countdowns to their reset, a warning when the pace runs out early, credits and balances.
 - **Peek at the code.** `e` opens the workspace in your editor, `F` in your file manager (ranger, yazi,
-  lf or nnn), `L` in lazygit, in a pane floating over the UI while agents keep streaming behind it.
+  lf or nnn), `l` in lazygit, in a pane floating over the UI while agents keep streaming behind it.
 - **Terminals.** `T` opens a shell in the workspace as a tab beside the agents, and terminals the desktop
   opened appear there too. They run on the daemon, so the same keys reach a workspace on another machine
   over ssh. They take the size of the window they are drawn in and keep every plain key, `esc` included,
@@ -218,7 +218,7 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 | `j` / `k` · `↓` / `↑` | Move through the sidebar (`home` / `end`: first / last row). With the sidebar away, or with `ctrl+o` on the content, they scroll the transcript instead |
 | `{` / `}` | Previous / next workspace in tree order (works with the sidebar hidden) |
 | `[` / `]` · `tab` · `1`…`9` | Previous / next tab, or jump to tab N, from anywhere a message box or a shell included (`alt+1…9` too) |
-| `h` / `l` · `←` / `→` · `space` · `z` | Collapse / expand a project · toggle · collapse all the others |
+| `h` / `←` · `right` · `space` · `z` | Collapse a project · expand it · fold / unfold · collapse all the others |
 | `o` | Group the sidebar by project or by status |
 | `b` · `d` | Sidebar presentation ⇄ tmux presentation · the details panel |
 | `ctrl+o` | Move the keyboard on: the list, the content, the message box. With the sidebar away it swaps the content and the box, and a focused shell takes every key, so there is nothing to swap |
@@ -241,7 +241,7 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 | `f` | Fork the agent: a new tab (or, via *Where*, a new workspace) with the same provider, model and mode that starts from its chat history |
 | `r` | Rename the agent (its tab) |
 | `m` | Agent settings: model, thinking level, mode, toggles such as Fast |
-| `s` | Switch session: pick a workspace, the way `prefix s` picks a tmux session (the command center is `p`) |
+| `s` | Switch session: pick a workspace, or start one in a folder under `~/Developer`, the way `prefix s` picks a tmux session (the command center is `p`) |
 | `X` | Stop the running agent (asks; `X` again or `y` confirms) |
 | `x` | Deny or dismiss what the agent waits on. With nothing waiting, close the pane, shell or subagent tab on screen, as `prefix x` kills a tmux pane (a root agent tab stays; archive it with `a`) |
 | `enter` · `x` | A pending tool permission: review it (the full command; `y` allows, `n` denies, `esc` decides later) · deny it straight away |
@@ -254,7 +254,8 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 | `c` | Settings: start-up view, default provider, model and thinking level for new agents, header (branch, PR, diff), model label, workspace numbers, thinking and tool output, scroll speed, keyboard hints, quit confirmation, terminal title, update check, light or dark, editor and file manager. Saved to `config.toml` on every change |
 | `e` | Open the workspace in your editor in a floating pane: `$VISUAL`, `$EDITOR`, else nvim or vim (`ctrl+\` hides it, `ctrl+a e` brings it back, quitting the editor closes it). GUI editors need their terminal mode, e.g. `VISUAL="emacs -nw"` |
 | `F` | Browse the workspace's files in a floating pane with ranger, yazi, lf or nnn (the first one installed; `ctrl+\` hides it, `ctrl+a F` brings it back); without one, it lists the directory |
-| `L` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `ctrl+a L` brings it back, quitting lazygit closes it) |
+| `l` | Review and commit the workspace in lazygit, in the same floating pane (`ctrl+\` hides it, `ctrl+a l` brings it back, quitting lazygit closes it) |
+| `L` | Review and commit your dotfiles with lazygit through `yadm enter lazygit`, in the same kind of pane |
 | `T` | A shell in the workspace's directory, as a terminal tab beside the agents. It keeps every plain key, `esc` included, so a shell's completer and vim's insert mode work. `1…9` or `tab` switch tabs and `w` closes one |
 
 </details>

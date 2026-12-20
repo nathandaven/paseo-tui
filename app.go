@@ -138,6 +138,9 @@ type Model struct {
 	title         string            // last terminal title sent
 	lastTab       map[string]string // workspace -> last focused agent tab
 	drafts        map[string]string // tab -> the text typed for it, not yet sent
+	sessionDirs   []paletteDir      // folders a session can start in, as the daemon listed them
+	sessionDirsAt time.Time         // when that list was read
+	dirScanning   bool              // a folder scan is in flight
 	cursor        int
 	rows          []row
 	state         *uiState
@@ -1357,6 +1360,21 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.form.fixIso()
 		return m, tea.Batch(cmd, m.loadBranches(p.root))
 
+	case sessionDirsMsg:
+		m.dirScanning, m.sessionDirs = false, msg.dirs
+		if msg.err == nil {
+			m.sessionDirsAt = time.Now()
+		}
+		if m.palette != nil && m.palette.sessions {
+			m.palette.dirs = msg.dirs
+			m.palette.scanning = m.dirScanning
+			m.palette.filter()
+		}
+		if msg.err != nil {
+			m.setStatus("Folders: "+msg.err.Error(), true)
+		}
+		return m, nil
+
 	case clipboardImageMsg:
 		if m.form != nil && !msg.none {
 			m.form.pasting = false
@@ -1721,6 +1739,9 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 					// actions are the same as their keyboard shortcut
 					return m.handleAction(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(pick.action)})
 				}
+				if pick.dir != "" {
+					return m.startSessionIn(pick.dir)
+				}
 				if v := m.wsViews[pick.wsID]; v != nil {
 					m.revealWorkspace(v)
 					return m, m.selectWorkspace(pick.wsID, pick.agentID)
@@ -1874,7 +1895,7 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-	case "l", "right":
+	case "right": // l is lazygit, so unfolding is the arrow
 		if m.onContent() {
 			return m, nil
 		}
@@ -1978,8 +1999,10 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		return m.openPane(paneEditor)
 	case "F":
 		return m.openPane(paneFiles)
-	case "L":
+	case "l":
 		return m.openPane(paneGit)
+	case "L":
+		return m.openPane(paneDotGit)
 	case "T":
 		return m, m.newTermTab()
 	case "u":
@@ -2153,6 +2176,47 @@ func deleteAgent(m Model, a Agent) confirmation {
 
 // openSessionPalette switches workspace the way tmux switches session: only
 // workspaces, no actions.
+// sessionDirsMsg carries the folders a session can start in.
+type sessionDirsMsg struct {
+	dirs []paletteDir
+	err  error
+}
+
+// scanSessionDirs lists the folders a session can start in, on the daemon's
+// machine: a folder is only startable where the agent would run.
+func (m *Model) scanSessionDirs() tea.Cmd {
+	br := m.br
+	if br == nil {
+		return nil
+	}
+	m.dirScanning = true
+	return func() tea.Msg {
+		list := func(path string) ([]dirEntry, error) {
+			data, err := br.Call("listDirs", map[string]any{"root": "~", "path": path}, 30*time.Second)
+			if err != nil {
+				return nil, err
+			}
+			var out struct {
+				Entries []struct {
+					Name       string `json:"name"`
+					Path       string `json:"path"`
+					ModifiedAt string `json:"modifiedAt"`
+				} `json:"entries"`
+			}
+			if err := json.Unmarshal(data, &out); err != nil {
+				return nil, err
+			}
+			entries := make([]dirEntry, 0, len(out.Entries))
+			for _, e := range out.Entries {
+				entries = append(entries, dirEntry{name: e.Name, path: e.Path, modifiedAt: e.ModifiedAt})
+			}
+			return entries, nil
+		}
+		dirs, err := daemonDirs(list, sessionDirLevels)
+		return sessionDirsMsg{dirs: dirs, err: err}
+	}
+}
+
 func (m Model) openSessionPalette() (tea.Model, tea.Cmd) {
 	m.palette = NewSessionPalette(&m)
 	m.palette.SetSize(m.width, m.height)
@@ -2161,7 +2225,13 @@ func (m Model) openSessionPalette() (tea.Model, tea.Cmd) {
 		m.focus = focusList
 		m.input.Blur()
 	}
-	return m, m.palette.Init()
+	cmd := m.palette.Init()
+	// the folders come from the daemon, so they are read again after a while and
+	// never from this machine's disk
+	if !m.dirScanning && time.Since(m.sessionDirsAt) > 5*time.Minute {
+		cmd = tea.Batch(cmd, m.scanSessionDirs())
+	}
+	return m, cmd
 }
 
 func (m Model) openPalette() (tea.Model, tea.Cmd) {
@@ -2253,6 +2323,34 @@ func (m *Model) loadProviders() tea.Cmd {
 		}
 		return providersMsg{provs: p, err: err}
 	}
+}
+
+// startSessionIn starts a session in a folder the picker offered: the daemon adds
+// it as a project, then the New workspace form opens on it, a prompt away from a
+// running agent. A folder it already knows skips the round trip.
+func (m Model) startSessionIn(dir string) (tea.Model, tea.Cmd) {
+	mm, cmd := m.openNewFormMode(false, "")
+	m = mm.(Model)
+	if f := m.form; f != nil {
+		// a folder you picked is the session's directory; a worktree would be a
+		// different place than the one you chose
+		f.preferIso, f.iso = isoLocal, isoLocal
+		f.fixIso()
+	}
+	m.pendingNewForm = m.form
+	m.overlay, m.form = ovNone, nil
+	for i, p := range m.pendingNewForm.projects {
+		if p.root == dir { // already a project: no need to ask the daemon again
+			f := m.pendingNewForm
+			m.pendingNewForm, m.form, m.overlay = nil, f, ovNew
+			f.projIdx, f.picking = i, false
+			f.preferIso, f.iso = isoLocal, isoLocal
+			f.fixIso()
+			return m, tea.Batch(cmd, m.loadBranches(dir))
+		}
+	}
+	m.setStatus("Adding "+shortHome(dir)+"…", false)
+	return m, tea.Batch(cmd, m.addProjectCmd(dir))
 }
 
 // openFork opens the New agent form as a fork of the focused agent: a new tab in

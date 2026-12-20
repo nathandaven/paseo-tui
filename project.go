@@ -137,6 +137,21 @@ func (m *Model) projectFormKey(k tea.KeyMsg) tea.Cmd {
 	return c
 }
 
+// addProjectCmd asks the daemon to know a folder as a project; projectAddedMsg
+// carries the answer, which is what opens the form on it.
+func (m *Model) addProjectCmd(path string) tea.Cmd {
+	br := m.br
+	m.setStatus("Adding project…", false)
+	return func() tea.Msg {
+		data, err := br.Call("addProject", map[string]any{"path": path}, 10*time.Minute)
+		var p EmptyProject
+		if err == nil {
+			err = json.Unmarshal(data, &p)
+		}
+		return projectAddedMsg{project: p, err: err}
+	}
+}
+
 func (m *Model) submitProject() tea.Cmd {
 	f := m.projForm
 	val := func(t textinput.Model) string { return strings.TrimSpace(t.Value()) }
@@ -147,8 +162,8 @@ func (m *Model) submitProject() tea.Cmd {
 			f.err = "Enter the folder's path."
 			return nil
 		}
-		op, what = "addProject", "Adding project…"
-		fields["path"] = strings.TrimRight(val(f.path), "/")
+		f.busy = true
+		return m.addProjectCmd(strings.TrimRight(val(f.path), "/"))
 	case srcNewFolder:
 		if val(f.parent) == "" || val(f.name) == "" {
 			f.err = "Enter a parent directory and a name."

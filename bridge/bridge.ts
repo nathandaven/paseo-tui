@@ -460,6 +460,18 @@ async function handle(req: Json): Promise<unknown> {
       if (r.error || !r.project) throw new Error(String(r.error ?? "clone failed"));
       return r.project;
     }
+    case "listDirs": {
+      // a folder listing on the daemon's machine: the folders a session can start in
+      // are the ones that machine sees, which for a remote daemon is not the ones here
+      const listed = (await need().listDirectory(req.root as string, req.path as string)) as unknown as {
+        entries?: Array<{ name: string; path: string; kind: string; modifiedAt?: string }>;
+      };
+      return {
+        entries: (listed.entries ?? [])
+          .filter((entry) => entry.kind === "directory")
+          .map((entry) => ({ name: entry.name, path: entry.path, modifiedAt: entry.modifiedAt ?? "" })),
+      };
+    }
     case "branches": {
       const r = (await need().getBranchSuggestions({ cwd: req.cwd as string, limit: 100 })) as unknown as Json;
       if (r.error) throw new Error(String(r.error));

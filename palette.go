@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -24,7 +25,9 @@ type Palette struct {
 	width    int
 	height   int
 	total    int
-	sessions bool // the session picker (C-a s): workspaces only, no actions
+	sessions bool         // the session picker (C-a s): workspaces, then folders to start in
+	dirs     []paletteDir // where a session can start, from the session picker
+	scanning bool         // the daemon is still listing them
 }
 
 type paletteWS struct {
@@ -42,6 +45,13 @@ type paletteAgent struct {
 	id, title string
 }
 
+// paletteDir is a folder you can start a session in: a checkout under
+// ~/Developer, the same set the tmux session picker offers.
+type paletteDir struct {
+	path, title, sub, hay string
+	when                  time.Time
+}
+
 type paletteAction struct {
 	key, title, hint string
 }
@@ -51,6 +61,7 @@ type paletteRow struct {
 	header string
 	ws     *paletteWS
 	agent  *paletteAgent // the agent that matched better than its workspace
+	dir    *paletteDir   // a folder to start a session in
 	action *paletteAction
 	score  int
 	pos    []int
@@ -59,16 +70,96 @@ type paletteRow struct {
 
 // palettePick is what the user chose.
 type palettePick struct {
-	wsID, agentID, action string
+	wsID, agentID, action, dir string
 }
 
-// NewSessionPalette is the tmux-style session switcher: the workspaces, nothing else.
+// NewSessionPalette is the tmux-style session switcher: the workspaces you have,
+// then the folders under ~/Developer you could start one in.
 func NewSessionPalette(m *Model) *Palette {
 	p := newPalette(m)
 	p.sessions = true
-	p.input.Placeholder = "Switch to a session…"
+	p.dirs, p.scanning = m.sessionDirs, m.dirScanning
+	p.input.Placeholder = "Switch to a session, or start one in a folder…"
 	p.filter()
 	return p
+}
+
+// dirEntry is one folder the daemon listed.
+type dirEntry struct{ name, path, modifiedAt string }
+
+// sessionDirLevels is where a session can start: a checkout three levels down,
+// the same wildcard the tmux session picker uses (remote, owner, repository).
+var sessionDirLevels = []string{"Developer", "*", "*", "*"}
+
+// daemonDirs walks the daemon's ~/Developer down to the checkouts, one folder per
+// listing. It runs on the machine the daemon is on, so a session can only start
+// where that machine can see the folder.
+func daemonDirs(list func(path string) ([]dirEntry, error), levels []string) ([]paletteDir, error) {
+	if len(levels) < 2 {
+		return nil, nil
+	}
+	parents := []string{levels[0]}
+	for range levels[2:] { // one level per extra segment, the last one holding the checkouts
+		var next []string
+		for _, parent := range parents {
+			entries, err := list(parent)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.name, ".") {
+					continue
+				}
+				next = append(next, e.path)
+			}
+		}
+		parents = next
+	}
+	var dirs []paletteDir
+	for _, parent := range parents {
+		entries, err := list(parent)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.name, ".") {
+				continue
+			}
+			owner := ownerOf(e.path)
+			dirs = append(dirs, paletteDir{
+				path:  e.path,
+				title: e.name,
+				sub:   "~dev/" + owner,
+				when:  parseWhen(e.modifiedAt),
+				hay:   strings.ToLower(e.name + " " + owner),
+			})
+		}
+	}
+	sort.SliceStable(dirs, func(i, j int) bool { return dirs[i].when.After(dirs[j].when) })
+	return dirs, nil
+}
+
+// ownerOf is the remote and owner a checkout belongs to, as ~dev shows it.
+func ownerOf(path string) string {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	for i, p := range parts {
+		if p == "Developer" && i+2 < len(parts) {
+			return parts[i+1] + "/" + parts[i+2]
+		}
+	}
+	if len(parts) >= 3 {
+		return strings.Join(parts[len(parts)-3:len(parts)-1], "/")
+	}
+	return strings.Join(parts[:max(0, len(parts)-1)], "/")
+}
+
+// parseWhen reads the timestamp the daemon sends back.
+func parseWhen(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 func NewPalette(m *Model) *Palette {
@@ -203,6 +294,8 @@ func (p *Palette) Update(k tea.KeyMsg) (bool, *palettePick, tea.Cmd) {
 		}
 		r := p.rows[p.sel]
 		switch {
+		case r.dir != nil:
+			return true, &palettePick{dir: r.dir.path}, nil
 		case r.action != nil:
 			return true, &palettePick{action: r.action.key}, nil
 		case r.agent != nil:
@@ -224,6 +317,35 @@ func (p *Palette) Update(k tea.KeyMsg) (bool, *palettePick, tea.Cmd) {
 		p.filter()
 	}
 	return false, nil, c
+}
+
+// matchDirs is the folder section: every known folder with an empty query, the
+// best matches otherwise.
+func (p *Palette) matchDirs(q string) []paletteRow {
+	var rows []paletteRow
+	for i := range p.dirs {
+		d := &p.dirs[i]
+		if q == "" {
+			rows = append(rows, paletteRow{dir: d})
+			continue
+		}
+		hay := d.hay
+		if hay == "" {
+			hay = strings.ToLower(d.title + " " + d.sub)
+		}
+		if score, ok := fuzzyScore(q, hay); ok {
+			rows = append(rows, paletteRow{dir: d, score: score})
+		}
+	}
+	if q != "" {
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].score != rows[j].score {
+				return rows[i].score > rows[j].score
+			}
+			return rows[i].dir.when.After(rows[j].dir.when)
+		})
+	}
+	return rows
 }
 
 func (p *Palette) filter() {
@@ -254,6 +376,13 @@ func (p *Palette) filter() {
 		if len(rows) > 0 {
 			p.rows = append(p.rows, paletteRow{header: "Sessions"})
 			p.rows = append(p.rows, rows...)
+		}
+		dirs := p.matchDirs(q)
+		if p.scanning && len(p.dirs) == 0 {
+			p.rows = append(p.rows, paletteRow{header: "Start in a folder · the daemon is listing them"})
+		} else if len(dirs) > 0 {
+			p.rows = append(p.rows, paletteRow{header: "Start in a folder"})
+			p.rows = append(p.rows, dirs...)
 		}
 		p.sel = 0
 		if !p.selectable(0) {
@@ -366,6 +495,14 @@ func (p *Palette) rowLines(m Model, r paletteRow, sel bool, inner int) []string 
 		title := highlight(r.action.title, r.pos, base.Bold(sel))
 		return []string{rowSt.Render(rightAlign(mark+sMuted.Render("›")+" "+title, sMuted.Render(r.action.hint), inner))}
 	}
+	if d := r.dir; d != nil {
+		when := sMuted.Render(ago(d.when))
+		title := truncate(d.title, inner-8-lipgloss.Width(when))
+		return []string{
+			rowSt.Render(rightAlign(mark+sMuted.Render("▸ ")+highlight(title, r.pos, base.Bold(sel)), when, inner)),
+			rowSt.Render("    " + sMuted.Render(truncate(d.sub, inner-5))),
+		}
+	}
 	w := r.ws
 	when := sMuted.Render(ago(w.when))
 	if p.sessions && w.cur {
@@ -418,8 +555,17 @@ func (p *Palette) box(m Model) string {
 	count := fmt.Sprintf("%d workspaces", p.total)
 	hint := "  ↑↓ move · enter open · esc close"
 	if p.sessions {
-		count = fmt.Sprintf("%d session%s", p.total, map[bool]string{true: "", false: "s"}[p.total == 1])
-		hint = "  ↑↓ move · enter switch · esc close"
+		plural := func(n int, one, many string) string {
+			if n == 1 {
+				return fmt.Sprintf("%d %s", n, one)
+			}
+			return fmt.Sprintf("%d %s", n, many)
+		}
+		count = plural(p.total, "session", "sessions")
+		if n := len(p.dirs); n > 0 {
+			count += " · " + plural(n, "folder", "folders")
+		}
+		hint = "  ↑↓ move · enter switch or start · esc close"
 	}
 	if !p.sessions {
 		hint += " · keys after " + keyPrefix

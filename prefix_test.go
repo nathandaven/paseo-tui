@@ -175,7 +175,8 @@ func sessionModel() Model {
 	return m
 }
 
-// ctrl+a s opens a picker that lists workspaces and nothing else.
+// ctrl+a s opens a picker that lists workspaces, then the folders a session can
+// start in.
 func TestSessionPalette(t *testing.T) {
 	m := sessionModel()
 	p := NewSessionPalette(&m)
@@ -351,5 +352,90 @@ func TestPrefixShowsWithoutTheFooter(t *testing.T) {
 	}
 	if !strings.Contains(m.View(), "PREFIX") {
 		t.Fatal("the armed prefix is not drawn anywhere")
+	}
+}
+
+// The session picker offers folders to start a session in, under the sessions,
+// and choosing one hands its path back.
+func TestSessionPaletteOffersFolders(t *testing.T) {
+	recent := time.Now().Add(-2 * time.Hour)
+	m := tmuxModel(120, 40)
+	m.sessionDirs = []paletteDir{
+		{path: "/Users/x/Developer/github.com/nathandaven/paseo-tui", title: "paseo-tui", sub: "~dev/github.com/nathandaven", when: recent},
+		{path: "/Users/x/Developer/github.com/other/glowstone", title: "glowstone", sub: "~dev/github.com/other", when: recent.Add(-time.Hour)},
+	}
+	p := NewSessionPalette(&m)
+	var headers []string
+	folders := map[string]bool{}
+	for _, r := range p.rows {
+		if r.header != "" {
+			headers = append(headers, r.header)
+		}
+		if r.dir != nil {
+			folders[r.dir.title] = true
+		}
+	}
+	if len(headers) != 2 || headers[1] != "Start in a folder" {
+		t.Fatalf("headers=%v, want sessions then folders", headers)
+	}
+	if len(folders) != 2 || !folders["glowstone"] {
+		t.Fatalf("folders=%v, want both checkouts", folders)
+	}
+	// the last row is the oldest folder, and choosing it hands back its path
+	p.sel = len(p.rows) - 1
+	done, pick, _ := p.Update(key(tea.KeyEnter))
+	if !done || pick == nil || pick.dir != "/Users/x/Developer/github.com/other/glowstone" {
+		t.Fatalf("pick=%+v, want glowstone's path", pick)
+	}
+
+	// typing narrows both sections at once
+	p = NewSessionPalette(&m)
+	p.input.SetValue("glow")
+	p.filter()
+	dirs := 0
+	for _, r := range p.rows {
+		if r.dir != nil {
+			dirs++
+		}
+	}
+	if dirs != 1 {
+		t.Fatalf("%d folders match \"glow\", want 1", dirs)
+	}
+}
+
+// The folders a session can start in come from the daemon's machine, one listing
+// per level: only what it can see there, and never a folder on this one.
+func TestDaemonDirs(t *testing.T) {
+	tree := map[string][]dirEntry{
+		"Developer": {
+			{name: "github.com", path: "/home/d/Developer/github.com"},
+			{name: ".cache", path: "/home/d/Developer/.cache"},
+		},
+		"/home/d/Developer/github.com": {
+			{name: "nathandaven", path: "/home/d/Developer/github.com/nathandaven"},
+		},
+		"/home/d/Developer/github.com/nathandaven": {
+			{name: "paseo-tui", path: "/home/d/Developer/github.com/nathandaven/paseo-tui", modifiedAt: "2026-12-20T10:00:00Z"},
+			{name: "glowstone", path: "/home/d/Developer/github.com/nathandaven/glowstone", modifiedAt: "2026-12-21T10:00:00Z"},
+			{name: ".hidden", path: "/home/d/Developer/github.com/nathandaven/.hidden"},
+		},
+	}
+	list := func(path string) ([]dirEntry, error) { return tree[path], nil }
+
+	dirs, err := daemonDirs(list, sessionDirLevels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) != 2 {
+		t.Fatalf("dirs=%+v, want the two checkouts", dirs)
+	}
+	if dirs[0].title != "glowstone" || dirs[0].sub != "~dev/github.com/nathandaven" {
+		t.Fatalf("first=%+v, want the most recent checkout first, named by ~dev", dirs[0])
+	}
+	if !dirs[0].when.After(dirs[1].when) {
+		t.Fatal("the newest checkout is not first")
+	}
+	if dirs[1].path != "/home/d/Developer/github.com/nathandaven/paseo-tui" {
+		t.Fatalf("second=%+v", dirs[1])
 	}
 }

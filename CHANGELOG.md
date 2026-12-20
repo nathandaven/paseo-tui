@@ -22,8 +22,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   its own only moves around, so a stray letter can no longer archive an agent or stop one.
 - A draft belongs to its tab. Switching tabs brings back what you typed there, sending clears it, and a
   closed tab takes its draft with it, so a message can no longer reach the wrong agent.
-- `ctrl+a s` switches session, tmux style: a searchable picker of workspaces only, with the one you are in
-  marked. `ctrl+a p` is still the command center, with its agents and actions.
+- `ctrl+a s` switches session, tmux style: a searchable picker of workspaces, with the one you are in
+  marked, and under them the checkouts under `~/Developer`, so a session can start in a folder you have not
+  opened yet. The list comes from the daemon, one directory at a time, so a remote daemon offers its own
+  folders and never this machine's. `ctrl+a p` is still the command center, with its agents and actions.
+- `ctrl+a L` opens lazygit over your dotfiles through `yadm enter lazygit`, next to `ctrl+a l` for the
+  workspace, so a commit to either is one key away.
 
 ### Changed
 

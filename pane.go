@@ -1,6 +1,7 @@
 package main
 
-// Floating terminal panes: e runs your editor, F a file manager, L lazygit. The
+// Floating terminal panes: e runs your editor, F a file manager, l lazygit, and L
+// lazygit over your dotfiles, which yadm keeps in a bare repository outside them. The
 // program runs on the daemon, in the workspace's directory, so a pane works the
 // same whatever machine the daemon is on. Its screen is drawn in a box over
 // the UI while agents keep updating behind it. Every key goes to the program.
@@ -28,11 +29,12 @@ type paneKind int
 const (
 	paneEditor paneKind = iota // e
 	paneFiles                  // F
-	paneGit                    // L, lazygit
+	paneGit                    // l, lazygit
+	paneDotGit                 // L, lazygit over the dotfiles yadm keeps
 	paneTab                    // T, a terminal tab instead of a floating pane
 )
 
-var paneKeys = [...]string{paneEditor: "e", paneFiles: "F", paneGit: "L", paneTab: ""}
+var paneKeys = [...]string{paneEditor: "e", paneFiles: "F", paneGit: "l", paneDotGit: "L", paneTab: ""}
 
 // paneID identifies a pane: one of each kind per workspace directory.
 type paneID struct {
@@ -62,6 +64,8 @@ func paneProgram(kind paneKind, prefs *Config, dir string) (name string, command
 	switch kind {
 	case paneGit:
 		return "lazygit", "lazygit", nil
+	case paneDotGit: // yadm points git at its own bare repository, so lazygit sees the dotfiles
+		return "dotfiles", "yadm", []string{"enter", "lazygit"}
 	case paneFiles:
 		if set := strings.TrimSpace(prefs.Tools.FileManager); set != "" {
 			argv := strings.Fields(set)
