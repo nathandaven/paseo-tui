@@ -71,7 +71,16 @@ func (m *Model) resizeTerm(t *daemonTerm, w, h int) {
 	}
 	t.w, t.h = w, h
 	t.emu.Resize(w, h)
-	m.notify("termResize", map[string]any{"termId": t.info.ID, "rows": h, "cols": w})
+	m.notify("termResize", map[string]any{"termId": t.info.ID, "rows": h, "cols": w, "claim": m.shows(t)})
+}
+
+// shows reports whether this terminal is on screen, which is when the pty should
+// follow the size we draw it at.
+func (m Model) shows(t *daemonTerm) bool {
+	if t.popup == paneTab {
+		return t.info.ID == m.selTerm
+	}
+	return m.overlay == ovPane && m.paneShown == paneID{t.popup, t.dir}
 }
 
 // resizeTerms reflows every terminal to the size it currently occupies.

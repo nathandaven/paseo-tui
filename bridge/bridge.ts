@@ -400,7 +400,9 @@ async function handle(req: Json): Promise<unknown> {
         type: "resize",
         rows: Number(req.rows),
         cols: Number(req.cols),
-        intent: "update",
+        // the daemon only resizes the pty for the client that owns it, and this
+        // one is showing the terminal
+        intent: req.claim ? "claim" : "update",
       });
       return null;
     case "termMouse":
