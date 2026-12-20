@@ -215,17 +215,20 @@ func (m *Model) closeTerm(id string) tea.Cmd {
 	for key, p := range m.panes {
 		if p.info.ID == id {
 			delete(m.panes, key)
+			if m.paneShown == key {
+				m.overlay = ovNone
+			}
 		}
 	}
 	m.forgetTermTab(id)
+	kill := m.call("", "termKill", map[string]any{"termId": id})
 	if m.selTerm == id {
 		m.selTerm = ""
-		return m.selectLastChat() // the cmd kills the terminal too, so it has to go here
+		if back := m.selectLastChat(); back != nil {
+			return tea.Batch(kill, back)
+		}
 	}
-	if p := m.panes[paneID{t.kind(), t.dir}]; p != nil && p.info.ID == id {
-		m.overlay = ovNone
-	}
-	return m.call("", "termKill", map[string]any{"termId": id})
+	return kill
 }
 
 // termAt is the terminal a pane shows.
