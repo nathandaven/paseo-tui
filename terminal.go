@@ -421,17 +421,13 @@ func (m *Model) termMouse(t *daemonTerm, ox, oy int, msg tea.MouseMsg) {
 	m.notify("termMouse", map[string]any{"termId": t.info.ID, "row": y, "col": x, "button": btn, "action": action})
 }
 
-// termKeyBytes is what a key press sends to a program in a terminal. ok is false
-// for keys the emulator has to encode itself, the cursor and function keys.
-func termKeyBytes(k tea.KeyMsg) (seq string, code rune, ok bool) { return paneKeySeq(k) }
-
 // sendKey hands one key press to a terminal's program.
 func (m *Model) sendKey(t *daemonTerm, k tea.KeyMsg) {
 	if k.Paste {
 		m.termInput(t.info.ID, string(k.Runes))
 		return
 	}
-	seq, code, ok := termKeyBytes(k)
+	seq, code, ok := paneKeySeq(k)
 	if !ok {
 		var mod uv.KeyMod
 		if k.Alt {
