@@ -316,8 +316,10 @@ mode = "auto"  # auto follows tinter, dark and light pin it
 <summary><b>"Daemon unreachable" or no workspaces</b></summary>
 
 paseo-tui connects to `~/.paseo` by default. If your agents live in another daemon (the desktop app on
-another machine, or a VM host), pass `--host host:port`. To start a local daemon without the desktop app,
-run `paseo daemon start` or press `S`.
+another machine, or a VM host), pass `--host ssh://user@host:port` or `--host host:port`. A daemon that
+wants a password gets it from `PASEO_PASSWORD`. To start a local daemon without the desktop app, run
+`paseo daemon start` or press `S`. Everything below the connection runs on that daemon: a workspace on
+another machine gets its own shells, editor, file manager and lazygit over the one connection.
 </details>
 
 <details>
