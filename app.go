@@ -2228,7 +2228,7 @@ func (m Model) openSessionPalette() (tea.Model, tea.Cmd) {
 	cmd := m.palette.Init()
 	// the folders come from the daemon, so they are read again after a while and
 	// never from this machine's disk
-	if !m.dirScanning && time.Since(m.sessionDirsAt) > 5*time.Minute {
+	if m.connected && !m.dirScanning && time.Since(m.sessionDirsAt) > 5*time.Minute {
 		cmd = tea.Batch(cmd, m.scanSessionDirs())
 	}
 	return m, cmd

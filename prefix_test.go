@@ -404,20 +404,20 @@ func TestSessionPaletteOffersFolders(t *testing.T) {
 }
 
 // The folders a session can start in come from the daemon's machine, one listing
-// per level: only what it can see there, and never a folder on this one.
+// per level, in the shape the daemon resolves: never a path on this machine.
 func TestDaemonDirs(t *testing.T) {
 	tree := map[string][]dirEntry{
 		"Developer": {
-			{name: "github.com", path: "/home/d/Developer/github.com"},
-			{name: ".cache", path: "/home/d/Developer/.cache"},
+			{name: "github.com", path: "Developer/github.com"},
+			{name: ".cache", path: "Developer/.cache"},
 		},
-		"/home/d/Developer/github.com": {
-			{name: "nathandaven", path: "/home/d/Developer/github.com/nathandaven"},
+		"Developer/github.com": {
+			{name: "nathandaven", path: "Developer/github.com/nathandaven"},
 		},
-		"/home/d/Developer/github.com/nathandaven": {
-			{name: "paseo-tui", path: "/home/d/Developer/github.com/nathandaven/paseo-tui", modifiedAt: "2026-12-20T10:00:00Z"},
-			{name: "glowstone", path: "/home/d/Developer/github.com/nathandaven/glowstone", modifiedAt: "2026-12-21T10:00:00Z"},
-			{name: ".hidden", path: "/home/d/Developer/github.com/nathandaven/.hidden"},
+		"Developer/github.com/nathandaven": {
+			{name: "paseo-tui", path: "Developer/github.com/nathandaven/paseo-tui", modifiedAt: "2026-12-20T10:00:00Z"},
+			{name: "glowstone", path: "Developer/github.com/nathandaven/glowstone", modifiedAt: "2026-12-21T10:00:00Z"},
+			{name: ".hidden", path: "Developer/github.com/nathandaven/.hidden"},
 		},
 	}
 	list := func(path string) ([]dirEntry, error) { return tree[path], nil }
@@ -435,7 +435,47 @@ func TestDaemonDirs(t *testing.T) {
 	if !dirs[0].when.After(dirs[1].when) {
 		t.Fatal("the newest checkout is not first")
 	}
-	if dirs[1].path != "/home/d/Developer/github.com/nathandaven/paseo-tui" {
-		t.Fatalf("second=%+v", dirs[1])
+	if dirs[1].path != "~/Developer/github.com/nathandaven/paseo-tui" {
+		t.Fatalf("second=%+v, want a path the daemon can open", dirs[1])
+	}
+}
+
+// A folder reached twice, as a symlink and its target, is one folder: only the one
+// with the real name is offered.
+func TestDaemonDirsDropsASymlinkedTwin(t *testing.T) {
+	git, ssh := "Developer/git.daven.cc/nathan", "Developer/ssh.git.daven.cc/nathan"
+	repos := func(owner string) []dirEntry {
+		return []dirEntry{
+			{name: "comedian", path: owner + "/comedian", modifiedAt: "2026-12-19T10:00:00Z"},
+			{name: "frog", path: owner + "/frog", modifiedAt: "2026-12-18T10:00:00Z"},
+		}
+	}
+	tree := map[string][]dirEntry{
+		"Developer": {
+			{name: "git.daven.cc", path: "Developer/git.daven.cc"},
+			{name: "ssh.git.daven.cc", path: "Developer/ssh.git.daven.cc"},
+		},
+		"Developer/git.daven.cc": {
+			{name: "nathan", path: "Developer/git.daven.cc/nathan"},
+		},
+		"Developer/ssh.git.daven.cc": {
+			{name: "nathan", path: "Developer/ssh.git.daven.cc/nathan"},
+		},
+		git: repos(git),
+		ssh: repos(ssh),
+	}
+	list := func(path string) ([]dirEntry, error) { return tree[path], nil }
+
+	dirs, err := daemonDirs(list, sessionDirLevels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) != 2 {
+		t.Fatalf("dirs=%+v, want the two checkouts once each", dirs)
+	}
+	for _, d := range dirs {
+		if !strings.HasPrefix(d.path, "~/Developer/ssh.git.daven.cc/") {
+			t.Fatalf("path=%q, want the real folder, not the symlink", d.path)
+		}
 	}
 }

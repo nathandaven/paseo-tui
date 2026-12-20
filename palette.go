@@ -93,45 +93,50 @@ var sessionDirLevels = []string{"Developer", "*", "*", "*"}
 
 // daemonDirs walks the daemon's ~/Developer down to the checkouts, one folder per
 // listing. It runs on the machine the daemon is on, so a session can only start
-// where that machine can see the folder.
+// where that machine can see the folder, and it hands back paths the daemon can
+// open ("~/Developer/…" rather than a path on this machine).
 func daemonDirs(list func(path string) ([]dirEntry, error), levels []string) ([]paletteDir, error) {
 	if len(levels) < 2 {
 		return nil, nil
 	}
-	parents := []string{levels[0]}
-	for range levels[2:] { // one level per extra segment, the last one holding the checkouts
-		var next []string
-		for _, parent := range parents {
-			entries, err := list(parent)
+	cache := map[string][]dirEntry{}
+	fetch := func(path string) ([]dirEntry, error) {
+		if entries, ok := cache[path]; ok {
+			return entries, nil
+		}
+		entries, err := list(path)
+		if err == nil {
+			cache[path] = entries
+		}
+		return entries, err
+	}
+
+	parents := []dirEntry{{name: levels[0], path: levels[0]}}
+	for range levels[2:] { // one step per extra segment; the last lists the checkouts
+		var next []dirEntry
+		for _, p := range parents {
+			children, err := fetch(p.path)
 			if err != nil {
 				return nil, err
 			}
-			for _, e := range entries {
-				if strings.HasPrefix(e.name, ".") {
-					continue
-				}
-				next = append(next, e.path)
-			}
+			next = append(next, dropTwiceReached(visible(children), fetch)...)
 		}
 		parents = next
 	}
+
 	var dirs []paletteDir
 	for _, parent := range parents {
-		entries, err := list(parent)
+		entries, err := fetch(parent.path)
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range entries {
-			if strings.HasPrefix(e.name, ".") {
-				continue
-			}
-			owner := ownerOf(e.path)
+		for _, e := range visible(entries) {
 			dirs = append(dirs, paletteDir{
-				path:  e.path,
+				path:  "~/" + e.path, // the shape the daemon resolves; this machine may not have it
 				title: e.name,
-				sub:   "~dev/" + owner,
+				sub:   "~dev/" + ownerOf(e.path),
 				when:  parseWhen(e.modifiedAt),
-				hay:   strings.ToLower(e.name + " " + owner),
+				hay:   strings.ToLower(e.name + " " + ownerOf(e.path)),
 			})
 		}
 	}
@@ -139,9 +144,55 @@ func daemonDirs(list func(path string) ([]dirEntry, error), levels []string) ([]
 	return dirs, nil
 }
 
+// visible drops the dot folders a session would never start in.
+func visible(entries []dirEntry) []dirEntry {
+	out := entries[:0]
+	for _, e := range entries {
+		if !strings.HasPrefix(e.name, ".") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// dropTwiceReached removes a folder reached twice, a symlink and its target: their
+// listings are the same down to the timestamps, and only one of them belongs in a
+// list of places to start a session. The later name wins, since the usual shape is
+// alias -> real (git.daven.cc -> ssh.git.daven.cc).
+func dropTwiceReached(entries []dirEntry, fetch func(string) ([]dirEntry, error)) []dirEntry {
+	at := map[string]int{}
+	var kept []dirEntry
+	for _, e := range entries {
+		children, err := fetch(e.path)
+		if err != nil || len(children) == 0 {
+			kept = append(kept, e)
+			continue
+		}
+		sig := listingSignature(children)
+		if i, ok := at[sig]; ok {
+			kept[i] = e
+			continue
+		}
+		at[sig] = len(kept)
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+// listingSignature is what makes two listings the same folder: every name, with
+// the time the daemon reported for it.
+func listingSignature(entries []dirEntry) string {
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		parts = append(parts, e.name+"|"+e.modifiedAt)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\n")
+}
+
 // ownerOf is the remote and owner a checkout belongs to, as ~dev shows it.
 func ownerOf(path string) string {
-	parts := strings.Split(filepath.ToSlash(path), "/")
+	parts := strings.Split(filepath.ToSlash(strings.TrimPrefix(path, "~/")), "/")
 	for i, p := range parts {
 		if p == "Developer" && i+2 < len(parts) {
 			return parts[i+1] + "/" + parts[i+2]

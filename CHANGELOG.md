@@ -24,8 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   closed tab takes its draft with it, so a message can no longer reach the wrong agent.
 - `ctrl+a s` switches session, tmux style: a searchable picker of workspaces, with the one you are in
   marked, and under them the checkouts under `~/Developer`, so a session can start in a folder you have not
-  opened yet. The list comes from the daemon, one directory at a time, so a remote daemon offers its own
-  folders and never this machine's. `ctrl+a p` is still the command center, with its agents and actions.
+  opened yet. The list comes from the daemon, one directory at a time and with paths it resolves itself, so
+  a remote daemon offers its own folders and never this machine's; a folder reached twice through a
+  symlink is offered once. `ctrl+a p` is still the command center, with its agents and actions.
 - `ctrl+a L` opens lazygit over your dotfiles through `yadm enter lazygit`, next to `ctrl+a l` for the
   workspace, so a commit to either is one key away.
 
