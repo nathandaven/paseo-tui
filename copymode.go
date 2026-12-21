@@ -630,7 +630,22 @@ func (m Model) openCopyMode() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.selTerm != "" {
-		m.setStatus("Copy mode covers agent transcripts — a shell tab keeps its own scrollback (ctrl+a [ there is still to come)", true)
+		t := m.terms[m.selTerm]
+		if t == nil || t.emu == nil {
+			m.setStatus("Nothing to copy yet: the shell has not drawn anything", true)
+			return m, nil
+		}
+		if m.cm != nil {
+			return m, nil
+		}
+		// a shell freezes its scrollback over its screen, the way tmux's copy mode
+		// reads back past the top of the window
+		lines := t.scrollLines()
+		cm := newCopyMode(lines, m.copyHeight())
+		cm.off = max(0, len(lines)-cm.h)
+		cm.startCursor()
+		cm.ensureVisible()
+		m.cm = cm
 		return m, nil
 	}
 	a := m.current()
@@ -642,13 +657,23 @@ func (m Model) openCopyMode() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.refreshViewport() // snapshot what is on screen right now
-	cm := newCopyMode(m.vpLines, m.vp.Height)
+	cm := newCopyMode(m.vpLines, m.copyHeight())
 	cm.savedOff, cm.savedFollow = m.vp.YOffset, m.follow || m.vp.AtBottom()
 	cm.off = m.vp.YOffset
 	cm.startCursor()
 	cm.ensureVisible()
 	m.cm = cm
 	return m, nil
+}
+
+// copyHeight is the rows copy mode may use: the whole body over a shell, whose
+// pane runs under the message box, and the transcript's own viewport over an
+// agent, so the composer keeps its rows.
+func (m Model) copyHeight() int {
+	if m.selTerm != "" {
+		return max(1, m.bodyH())
+	}
+	return max(1, m.vp.Height)
 }
 
 // startCursor puts the cursor where tmux starts copy mode: on the last line with

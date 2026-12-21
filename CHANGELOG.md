@@ -58,7 +58,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Copy mode (`ctrl+a [`): the transcript freezes so streaming cannot move the text under the cursor, with
   vi and tmux motions (`hjkl`, `w`/`b`/`e`, `0`/`^`/`$`, `gg`/`G`, `H`/`M`/`L`, `zz`/`zt`/`zb`, half and
   full pages), character and line selections (`v`, `V`), `y` and `Y`, and `enter` to copy and stay. It
-  covers agent and subagent tabs, and `ctrl+a [` in a shell tab says terminal copy mode is still to come.
+  covers agent and subagent tabs, and now shell tabs too: there it reads the scrollback over the screen,
+  so output that has scrolled out of the window can be found and copied.
 - Moving between tabs moved off the brackets to `ctrl+a tab` and `shift+tab`, so `[` could become copy
   mode and `]` stays free.
 
@@ -75,7 +76,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   its label dimmed, so the row says where you are without a second status line. With the sidebar away
   there is nothing to close off, so the row goes and the content starts under the tabs. The keys and the model sit under the message box instead of in a footer, and a
   shell tab is a plain pane with no frame.
-- The sidebar has no title of its own, since the tab row above it already says where you are.
+- The sidebar has no title of its own, since the divider row under the tab bar carries its label.
+- `ctrl+a esc` leaves a shell for the tree, opening the sidebar first when it is away. A shell keeps
+  every plain key, so the prefix is the way out without stopping the program.
 - The sidebar groups by status by default.
 - `alt+1`…`9` jump to sessions, since `ctrl+a 1`…`9` already jump to tabs.
 

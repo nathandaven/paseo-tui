@@ -449,6 +449,35 @@ func (m Model) termTabView(t *daemonTerm, w, h int) string {
 	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(strings.Join(lines, "\n"))
 }
 
+// scrollLines is everything a shell has printed that copy mode can reach: the
+// scrollback, oldest first, over the screen it is showing. Colours are dropped on
+// the scrollback, which the emulator keeps as cells rather than as bytes.
+func (t *daemonTerm) scrollLines() []string {
+	if t.emu == nil {
+		return []string{""}
+	}
+	lines := []string{}
+	if sb := t.emu.Scrollback(); sb != nil {
+		w := t.emu.Width()
+		for y := 0; y < sb.Len(); y++ {
+			var b strings.Builder
+			for x := 0; x < w; x++ {
+				c := sb.CellAt(x, y)
+				if c == nil || c.Content == "" {
+					b.WriteString(" ")
+					continue
+				}
+				b.WriteString(c.Content)
+				if c.Width > 1 { // the next columns of a wide cell are empty
+					x += c.Width - 1
+				}
+			}
+			lines = append(lines, strings.TrimRight(b.String(), " "))
+		}
+	}
+	return append(lines, strings.Split(t.emu.Render(), "\n")...)
+}
+
 // screenLines renders the emulator, clipped to its size and padded to fill it.
 func (t *daemonTerm) screenLines(w, h int) []string {
 	if t.emu == nil {

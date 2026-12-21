@@ -55,7 +55,7 @@ var helpSections = []helpSection{
 		{"esc", "leave the message box"},
 	}},
 	{"Copy mode · ctrl+a [", [][2]string{
-		{"h j k l · arrows", "move the cursor over the frozen transcript"},
+		{"h j k l · arrows", "move the cursor over the frozen transcript, or a shell's scrollback"},
 		{"w / b / e · W / B / E", "next word, previous word, end of word (capitals ignore punctuation)"},
 		{"0 · ^ · $", "first column, first non-blank, last column"},
 		{"gg · G · H · M · L", "first line, last line, top, middle, bottom of the screen"},
@@ -90,6 +90,7 @@ var helpSections = []helpSection{
 		{"L", "your dotfiles in lazygit, through yadm, in a pane"},
 		{"T", "a shell in the workspace, as a terminal tab"},
 		{"ctrl+\\", "hide a pane (its own key brings it back)"},
+		{keyPrefix + " esc", "leave a shell for the tree, opening the sidebar if it is away"},
 		{keyPrefix + " x", "close the pane, shell or subagent tab on screen; on an agent tab it asks, then archives the agent (and the workspace when it was the last tab)"},
 		{"1 … 9 · w", "switch to a tab · close the subagent or terminal tab you are on"},
 		{"plain keys", "a terminal tab keeps them, esc included: switching and closing need the prefix"},

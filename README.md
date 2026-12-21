@@ -236,9 +236,9 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 the cursor. The cursor starts on the last line with text, where the prompt is, and the mode reads out at
 the right end of the top row the way tmux does: `[copy] 13/340`, plus `[copy v] … · 38 chars` or
 `[copy V] … · lines 12-14` once something is selected. A search puts its query at the left of that row,
-like tmux's copy-mode prompt. It reads the agent or subagent tab that is open, not a shell: terminal copy mode is still to
-come, and `ctrl+a [` in a shell tab says so. Leaving puts the live transcript back where you were, at the
-bottom while following or at the offset you had scrolled to.
+like tmux's copy-mode prompt. It reads the agent or subagent tab that is open, and on a shell tab it
+reads that shell's scrollback over the screen it is showing, with the whole body to itself. Leaving puts
+the live view back where you were, at the bottom while following or at the offset you had scrolled to.
 
 | Key | Action |
 |---|---|

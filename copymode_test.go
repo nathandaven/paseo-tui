@@ -743,23 +743,63 @@ func TestCopyModeIndicatorFitsAnyWidth(t *testing.T) {
 	}
 }
 
-// copy mode is for agent transcripts: a shell tab says so instead of opening the
-// agent's transcript under a terminal's name.
-func TestCopyModeOnAShellTabSaysSo(t *testing.T) {
+// Copy mode reads a shell too: its scrollback over its screen, frozen where the
+// shell is, with the whole body to itself since the pane has no composer.
+func TestCopyModeReadsAShellsScrollback(t *testing.T) {
 	m := tmuxModel(100, 30)
 	m.selectItem(tabItem{termID: "t1"})
 	if m.selTerm == "" {
 		t.Fatal("the shell tab did not open")
 	}
+	for i := 0; i < 40; i++ { // enough to push the first lines out of the window
+		m.terms["t1"].write([]byte("line " + itoa(i) + "\r\n"))
+	}
+
 	mm, _ := m.handleKey(key(tea.KeyCtrlA))
 	m = mm.(Model)
 	mm, _ = m.handleKey(runes("["))
 	m = mm.(Model)
-	if m.cm != nil {
-		t.Fatal("copy mode opened on a shell tab")
+	if m.cm == nil {
+		t.Fatalf("copy mode did not open on a shell tab: %q", m.status)
 	}
-	if !strings.Contains(m.status, "shell tab") {
-		t.Fatalf("status %q, want it to explain that terminal copy mode is still to come", m.status)
+	joined := strings.Join(m.cm.lines, "\n")
+	if !strings.Contains(joined, "line 0") {
+		t.Fatal("the scrollback is missing from the snapshot")
+	}
+	if !strings.Contains(joined, "line 39") {
+		t.Fatal("the screen is missing from the snapshot")
+	}
+	if m.cm.h != m.bodyH() {
+		t.Fatalf("copy mode took %d rows, want the body's %d", m.cm.h, m.bodyH())
+	}
+	if m.cm.cur.line < m.cm.off || m.cm.cur.line >= m.cm.off+m.cm.h {
+		t.Fatalf("the cursor starts off screen: %+v", m.cm.cur)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "[copy]") {
+		t.Fatal("the mode is not on the status line")
+	}
+}
+
+// prefix esc leaves a shell for the tree, opening the sidebar when it is away: a
+// shell keeps every plain key, so esc on its own cannot be the way out.
+func TestPrefixEscFromAShellReachesTheSidebar(t *testing.T) {
+	m := tmuxModel(100, 30)
+	m.selectItem(tabItem{termID: "t1"})
+	m.state.HideSidebar = true
+	m.focus = focusContent
+
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, _ = m.handleKey(key(tea.KeyEsc))
+	m = mm.(Model)
+	if m.focus != focusList {
+		t.Fatalf("focus=%v after prefix esc, want the tree", m.focus)
+	}
+	if m.state.HideSidebar {
+		t.Fatal("the sidebar stayed hidden, so there was nothing to land on")
+	}
+	if m.selTerm == "" {
+		t.Fatal("the shell tab was closed instead")
 	}
 }
 

@@ -924,6 +924,21 @@ func (m *Model) moveCursor(to int) tea.Cmd {
 // swapFocus moves the keyboard on: the tree, the content, the message box, and
 // round again. The tmux presentation has no tree, so it swaps content and box. A
 // shell takes every plain key, so there is nothing to swap while one is focused.
+// toSidebar hands the keyboard to the tree, opening the sidebar when it is away.
+// A shell tab keeps every plain key, so the prefix is how you leave it without
+// stopping the program.
+func (m *Model) toSidebar() (tea.Model, tea.Cmd) {
+	if m.state != nil && m.state.HideSidebar {
+		m.state.HideSidebar = false
+		m.state.SidebarSet, m.state.SidebarDefault = true, true
+		saveState(m.hostKey, m.state)
+		m.layout()
+	}
+	m.focus = focusList
+	m.input.Blur()
+	return *m, nil
+}
+
 func (m Model) swapFocus() (tea.Model, tea.Cmd) {
 	if m.selTerm != "" {
 		return m, nil
@@ -992,7 +1007,7 @@ func (m *Model) layout() {
 	m.render.SetWidth(rightW - 2)
 	m.refreshViewport()
 	if m.cm != nil { // a resize must not rerender the frozen transcript under the cursor
-		m.cm.resize(m.vp.Height)
+		m.cm.resize(m.copyHeight())
 	}
 	m.resizeTerms()
 	if m.palette != nil {
@@ -1534,7 +1549,9 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case m.prefix:
 			m.prefix = false
 			switch key {
-			case "esc", "ctrl+c":
+			case "esc":
+				m.paneKey(k) // a pane's program gets its esc back
+			case "ctrl+c":
 				return m, nil
 			case keyPrefix:
 				return m.literalPrefix(k)
@@ -1555,7 +1572,9 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case m.prefix:
 		m.prefix = false
 		switch key {
-		case "esc", "ctrl+c":
+		case "esc": // the way out of a shell, which has no esc of its own to give
+			return m.toSidebar()
+		case "ctrl+c":
 			return m, nil
 		case keyPrefix: // twice: whatever has the keyboard gets a literal one
 			return m.literalPrefix(k)
@@ -2921,6 +2940,9 @@ func (m Model) viewMain(h int) string {
 	}
 
 	if m.selTerm != "" {
+		if m.cm != nil { // copy mode on a shell: the frozen scrollback, not the live screen
+			return m.cm.view(w, h)
+		}
 		if t := m.terms[m.selTerm]; t != nil {
 			return m.termTabView(t, w, h)
 		}
