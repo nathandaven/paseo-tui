@@ -160,6 +160,25 @@ func agentBucket(s Snapshot) bucket {
 	return bDone
 }
 
+// tabAgents picks which of a workspace's agents get a tab: the roots, as the
+// desktop does, and when the workspace holds nothing but delegated agents, the
+// oldest of those, so a workspace a worker was started in never looks empty.
+func tabAgents(all []Agent, showAll bool) []Agent {
+	var roots, kids []Agent
+	for _, a := range all {
+		if showAll || rootTabAgent(a) {
+			roots = append(roots, a)
+		} else if a.Snap.ArchivedAt == nil && !a.Snap.Background {
+			kids = append(kids, a)
+		}
+	}
+	if len(roots) > 0 || len(kids) == 0 {
+		return roots
+	}
+	sort.SliceStable(kids, func(i, j int) bool { return kids[i].CreatedAt.Before(kids[j].CreatedAt) })
+	return kids[:1]
+}
+
 // rootTabAgent: agents the desktop opens as tabs (root, not archived, not background).
 func rootTabAgent(a Agent) bool {
 	s := a.Snap
@@ -170,6 +189,7 @@ func rootTabAgent(a Agent) bool {
 // wsView is a workspace plus everything the UI derives for it.
 type wsView struct {
 	ws       *Workspace
+	all      []Agent // every agent the workspace holds, tab or not
 	agents   []Agent // tabs, oldest first
 	bucket   bucket
 	since    time.Time // when it entered that state
@@ -239,12 +259,11 @@ func (m *Model) buildWorkspaces() {
 			byID[key] = v
 			views = append(views, v)
 		}
-		if rootTabAgent(a) || m.showAll {
-			v.agents = append(v.agents, a)
-		}
+		v.all = append(v.all, a)
 	}
 
 	for _, v := range views {
+		v.agents = tabAgents(v.all, m.showAll)
 		sort.SliceStable(v.agents, func(i, j int) bool { return v.agents[i].CreatedAt.Before(v.agents[j].CreatedAt) })
 		w := v.ws
 		v.bucket, v.since = bucketFromString(w.Status), w.StatusEnteredAt.Time

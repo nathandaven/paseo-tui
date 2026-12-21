@@ -45,7 +45,8 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
 - **Syntax-highlighted diffs.** With `v`, edits show as diffs with line numbers, tinted added and
   removed lines, and colours for the file's language; files read or written are highlighted too.
 - **Subagents.** Claude Code tasks, Oh My Pi runs and delegated Paseo agents appear as a track under the
-  conversation, and each can open as its own tab.
+  conversation, and each can open as its own tab. A delegated agent that got a worktree workspace of its
+  own is that workspace's tab, the way the desktop opens it.
 - **Find anything.** `p` fuzzy-searches every workspace *and the agents inside them*, plus actions.
   `H` opens **History**: every agent, archived ones too, restored with their worktree when you open one.
 - **Plan usage.** `U` shows every provider account's limits as the desktop does: session and weekly

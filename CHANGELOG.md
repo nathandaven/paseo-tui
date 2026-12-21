@@ -55,6 +55,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A delegated agent that works in a worktree of its own shows up as that workspace's tab again. Only root
+  agents became tabs, so a fan-out worker's workspace read "No agents in this workspace yet" while the
+  desktop showed it running.
 - A dropped connection comes back on its own: the bridge retries with a backoff, discards the dead
   connection instead of asking it, re-subscribes the terminal streams and the open agent, and the app says
   it is reconnecting instead of only failing on the next keystroke. `ctrl+a ctrl+r` still nudges it.
