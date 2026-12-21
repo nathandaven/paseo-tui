@@ -4,7 +4,7 @@
 
 **Fork: a fast, tmux like keyboard-first terminal client for [Paseo](https://github.com/getpaseo/paseo): run and steer your coding agents without leaving the terminal.**
 
-<img width="1132" height="592" alt="Bildschirmfoto 2026-12-20 um 11 25 58 PM" src="https://github.com/user-attachments/assets/79d6209e-e3bc-4a65-9d84-3dbacf9bee69" />
+<img width="1058" height="565" alt="Bildschirmfoto 2026-12-20 um 11 40 45 PM" src="https://github.com/user-attachments/assets/a1a7e644-7d38-4499-983b-6f2d066c98eb" />
 
 </div>
 
