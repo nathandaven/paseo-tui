@@ -2071,9 +2071,7 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 			if m.selTerm != "" || m.selSub != nil {
 				return m, m.closeTab(it)
 			}
-			if m.lastTabOfWorkspace() { // the last thing in it: closing it ends the session
-				return m.ask(closeSession(m, *a))
-			}
+			return m.ask(closeSession(m, *a))
 		}
 	case "A":
 		m.showAll = !m.showAll
@@ -2197,21 +2195,29 @@ func (m *Model) lastTabOfWorkspace() bool {
 	return m.selWS != "" && len(m.tabsOf(m.selWS)) == 1
 }
 
-// closeSession is ctrl+a x on the last tab of a workspace: the agent is archived
-// and, with nothing left in it, so is the workspace, the way tmux's prefix x ends
+// closeSession is ctrl+a x on an agent tab: the agent is archived, and with it
+// the workspace when it was the last thing in it, the way tmux's prefix x ends
 // what it opened.
 func closeSession(m Model, a Agent) confirmation {
 	name, agentID := agentLabel(a), a.ID
+	last := m.lastTabOfWorkspace()
 	wsID, wsName := "", ""
-	if v := m.wsViews[m.selWS]; v != nil && !v.ws.synthetic {
-		wsID, wsName = v.ws.ID, v.ws.DisplayName()
+	if last {
+		if v := m.wsViews[m.selWS]; v != nil && !v.ws.synthetic {
+			wsID, wsName = v.ws.ID, v.ws.DisplayName()
+		}
 	}
 	q := fmt.Sprintf("Close %q?", truncate(name, 50))
-	if wsID != "" {
+	switch {
+	case wsID != "":
 		q += "\n\nIt is the last tab in " + truncate(wsName, 40) + ", so its workspace is archived too. Both are restorable."
 		if v := m.wsViews[m.selWS]; v != nil && v.ws.IsWorktree() {
 			q += "\n" + sRed.Render("Its worktree is removed from disk.")
 		}
+	case last:
+		// nothing else in this workspace and nothing to archive with it
+	default:
+		q += "\n\nIts workspace stays. The agent is archived, so it can be restored later."
 	}
 	return confirmation{
 		text: q,

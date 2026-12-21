@@ -45,8 +45,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   presentations.
 - The sidebar starts hidden, so a workspace gets the whole window. A state that never recorded a choice
   takes the new default, and once you toggle it that choice sticks.
-- `ctrl+a x` on the last tab of a workspace now closes the session: it asks, then archives the agent and
-  the workspace together, the way `prefix x` ends a tmux window. With another tab left it does nothing.
+- `ctrl+a x` closes an agent tab: it asks, then archives the agent, and its workspace too when it was the
+  last tab in it. Panes, shells and subagent tabs still close without a question.
 - Stopping the agent moved from `s` to `ctrl+a X`, out of the way of the session picker. `ctrl+a x` still
   denies or dismisses whatever the agent waits on, and now closes the pane, shell or subagent tab on
   screen when nothing does, the way `prefix x` kills a tmux pane. A root agent tab stays: closing one

@@ -73,7 +73,7 @@ var helpSections = []helpSection{
 		{"L", "your dotfiles in lazygit, through yadm, in a pane"},
 		{"T", "a shell in the workspace, as a terminal tab"},
 		{"ctrl+\\", "hide a pane (its own key brings it back)"},
-		{keyPrefix + " x", "close the pane, shell or subagent tab on screen; on the last tab it archives the session, asking first"},
+		{keyPrefix + " x", "close the pane, shell or subagent tab on screen; on an agent tab it asks, then archives the agent (and the workspace when it was the last tab)"},
 		{"1 … 9 · w", "switch to a tab · close the subagent or terminal tab you are on"},
 		{"plain keys", "a terminal tab keeps them, esc included: switching and closing need the prefix"},
 	}},

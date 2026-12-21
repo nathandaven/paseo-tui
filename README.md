@@ -243,7 +243,7 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 | `m` | Agent settings: model, thinking level, mode, toggles such as Fast |
 | `s` | Switch session: pick a workspace, or start one in a folder under `~/Developer`, the way `prefix s` picks a tmux session (the command center is `p`) |
 | `X` | Stop the running agent (asks; `X` again or `y` confirms) |
-| `x` | Deny or dismiss what the agent waits on. With nothing waiting, close the pane, shell or subagent tab on screen, as `prefix x` kills a tmux pane. On the last tab of a workspace it asks, then archives the agent and the workspace, so a session closes the way it opened |
+| `x` | Deny or dismiss what the agent waits on. With nothing waiting, close the pane, shell or subagent tab on screen, as `prefix x` kills a tmux pane. On an agent tab it asks, then archives that agent, and its workspace too when it was the last tab in it |
 | `enter` · `x` | A pending tool permission: review it (the full command; `y` allows, `n` denies, `esc` decides later) · deny it straight away |
 | `enter` · `x` | A pending question (e.g. Claude's AskUserQuestion): answer it in one scrollable form with every question, picking options or typing your own answer · dismiss it |
 | `u` | Subagents of this agent; open one as a `↳` tab (`w` closes it) |

@@ -590,9 +590,9 @@ func TestSwitchingToARootAgentKeepsTheBoxFocused(t *testing.T) {
 	}
 }
 
-// ctrl+a x on the last tab of a workspace closes it for good: it asks, and a yes
-// archives the agent and then the workspace it was the only thing in.
-func TestPrefixXOnTheLastTabClosesTheSession(t *testing.T) {
+// ctrl+a x on an agent tab asks first: a yes archives the agent, and with it the
+// workspace when it was the last thing in it.
+func TestPrefixXClosesAnAgentTab(t *testing.T) {
 	m := tmuxModel(120, 30)
 	m.selectedID = "a-1"
 	m.selTerm, m.selSub = "", nil
@@ -614,14 +614,20 @@ func TestPrefixXOnTheLastTabClosesTheSession(t *testing.T) {
 		t.Fatal("ctrl+a x did something before the answer")
 	}
 
-	// a second tab in the workspace makes x a no-op instead: closing it is not the end
+	// with another agent tab around, x archives only the agent it is on
 	two := tmuxModel(120, 30)
+	two.selectedID = "a-1"
 	two.wsViews["ws-1"].agents = append(two.wsViews["ws-1"].agents, Agent{ID: "a-2", Name: "second"})
+	two.terms, two.termTabs, two.subTabs = map[string]*daemonTerm{}, map[string][]string{}, map[string][]tabItem{}
 	mm, _ = two.handleKey(key(tea.KeyCtrlA))
 	two = mm.(Model)
 	mm, _ = two.handleKey(runes("x"))
-	if got := mm.(Model); got.overlay == ovConfirm {
-		t.Fatal("ctrl+a x asked to close a session that has another tab left")
+	got := mm.(Model)
+	if got.overlay != ovConfirm || got.conf == nil {
+		t.Fatalf("overlay=%v, want a question before archiving the agent", got.overlay)
+	}
+	if !strings.Contains(got.conf.text, "workspace stays") || strings.Contains(got.conf.text, "last tab") {
+		t.Fatalf("text=%q, want it to keep the workspace", got.conf.text)
 	}
 }
 
