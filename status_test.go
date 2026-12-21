@@ -589,3 +589,63 @@ func TestSwitchingToARootAgentKeepsTheBoxFocused(t *testing.T) {
 		t.Fatalf("drafts=%v, want only the parked one", m.drafts)
 	}
 }
+
+// ctrl+a x on the last tab of a workspace closes it for good: it asks, and a yes
+// archives the agent and then the workspace it was the only thing in.
+func TestPrefixXOnTheLastTabClosesTheSession(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.selectedID = "a-1"
+	m.selTerm, m.selSub = "", nil
+	// one tab left, as at the end of a session: no shells, no subagents
+	m.wsViews["ws-1"].agents = m.wsViews["ws-1"].agents[:1]
+	m.terms, m.termTabs, m.subTabs = map[string]*daemonTerm{}, map[string][]string{}, map[string][]tabItem{}
+
+	mm, _ := m.handleKey(key(tea.KeyCtrlA))
+	m = mm.(Model)
+	mm, cmd := m.handleKey(runes("x"))
+	m = mm.(Model)
+	if m.overlay != ovConfirm || m.conf == nil {
+		t.Fatalf("overlay=%v, want a question before closing the session", m.overlay)
+	}
+	if !strings.Contains(m.conf.text, "last tab") || m.conf.yes == nil {
+		t.Fatalf("text=%q, want it to say the workspace goes too", m.conf.text)
+	}
+	if cmd != nil {
+		t.Fatal("ctrl+a x did something before the answer")
+	}
+
+	// a second tab in the workspace makes x a no-op instead: closing it is not the end
+	two := tmuxModel(120, 30)
+	two.wsViews["ws-1"].agents = append(two.wsViews["ws-1"].agents, Agent{ID: "a-2", Name: "second"})
+	mm, _ = two.handleKey(key(tea.KeyCtrlA))
+	two = mm.(Model)
+	mm, _ = two.handleKey(runes("x"))
+	if got := mm.(Model); got.overlay == ovConfirm {
+		t.Fatal("ctrl+a x asked to close a session that has another tab left")
+	}
+}
+
+// A reconnect is picked up without a restart: the connection state drives what the
+// app thinks it has, and a fresh connection asks for the open agent again.
+func TestConnectionStateFollowsTheBridge(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.connected, m.loaded = true, true
+
+	mm, _ := m.Update(bridgeBatchMsg{br: m.br, msgs: []BridgeMsg{{Type: "conn", State: "disconnected"}}})
+	m = mm.(Model)
+	if m.connected {
+		t.Fatal("a disconnected transport still counts as connected")
+	}
+	if !strings.Contains(m.footerNotice(), "disconnected") {
+		t.Fatalf("footerNotice=%q, want the state", m.footerNotice())
+	}
+
+	mm, cmd := m.Update(bridgeBatchMsg{br: m.br, msgs: []BridgeMsg{{Type: "conn", State: "connected"}}})
+	m = mm.(Model)
+	if !m.connected || m.down {
+		t.Fatalf("connected=%v down=%v, want a live connection", m.connected, m.down)
+	}
+	if cmd == nil {
+		t.Fatal("a reconnect did not ask for the open agent's stream again")
+	}
+}

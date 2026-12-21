@@ -339,11 +339,23 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 	case "hello":
 		m.local = strings.HasPrefix(b.Host, "home ")
 	case "connected":
+		dead := m.down || !m.connected
 		m.connected, m.down, m.downMsg, m.connState = true, false, "", "connected"
+		if dead && m.loaded {
+			return m.resync() // the bridge dialled again: ask for the agent's stream
+		}
 	case "down":
 		m.connected, m.down, m.downCode, m.downMsg, m.loaded = false, true, b.Code, b.Message, true
 	case "conn":
 		m.connState = b.State
+		switch b.State {
+		case "connected":
+			m.connected, m.down, m.downMsg = true, false, ""
+		case "connecting", "idle":
+			// the bridge is dialling again; the last data stays on screen
+		default: // disconnected, disposed
+			m.connected = false
+		}
 	case "warn":
 		m.setStatus(b.Message, true)
 	case "fatal":
@@ -2055,8 +2067,13 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 			m.overlay = ovNone
 			return m, nil
 		}
-		if it, ok := m.currentTab(); ok && (m.selTerm != "" || m.selSub != nil) {
-			return m, m.closeTab(it)
+		if it, ok := m.currentTab(); ok {
+			if m.selTerm != "" || m.selSub != nil {
+				return m, m.closeTab(it)
+			}
+			if m.lastTabOfWorkspace() { // the last thing in it: closing it ends the session
+				return m.ask(closeSession(m, *a))
+			}
 		}
 	case "A":
 		m.showAll = !m.showAll
@@ -2071,7 +2088,7 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 	case "ctrl+t":
 		return m.toggleTheme()
 	case "ctrl+r":
-		if m.br != nil && !m.connected {
+		if m.br != nil && (!m.connected || m.connState != "connected") {
 			return m, m.call("Reconnected", "reconnect", nil)
 		}
 		return m, m.watch()
@@ -2174,12 +2191,68 @@ func deleteAgent(m Model, a Agent) confirmation {
 	}
 }
 
+// lastTabOfWorkspace reports whether the open workspace has a single tab left, so
+// closing it would leave nothing behind.
+func (m *Model) lastTabOfWorkspace() bool {
+	return m.selWS != "" && len(m.tabsOf(m.selWS)) == 1
+}
+
+// closeSession is ctrl+a x on the last tab of a workspace: the agent is archived
+// and, with nothing left in it, so is the workspace, the way tmux's prefix x ends
+// what it opened.
+func closeSession(m Model, a Agent) confirmation {
+	name, agentID := agentLabel(a), a.ID
+	wsID, wsName := "", ""
+	if v := m.wsViews[m.selWS]; v != nil && !v.ws.synthetic {
+		wsID, wsName = v.ws.ID, v.ws.DisplayName()
+	}
+	q := fmt.Sprintf("Close %q?", truncate(name, 50))
+	if wsID != "" {
+		q += "\n\nIt is the last tab in " + truncate(wsName, 40) + ", so its workspace is archived too. Both are restorable."
+		if v := m.wsViews[m.selWS]; v != nil && v.ws.IsWorktree() {
+			q += "\n" + sRed.Render("Its worktree is removed from disk.")
+		}
+	}
+	return confirmation{
+		text: q,
+		hint: "y close · n cancel",
+		yes:  func() tea.Cmd { return m.archiveSession(agentID, wsID, name) },
+	}
+}
+
+// archiveSession archives the agent, then the workspace it was the last tab in.
+func (m *Model) archiveSession(agentID, wsID, name string) tea.Cmd {
+	br := m.br
+	return func() tea.Msg {
+		if agentID != "" {
+			if _, err := br.Call("archive", map[string]any{"agentId": agentID}, 30*time.Second); err != nil {
+				return actionDoneMsg{what: "Close " + truncate(name, 30), err: err}
+			}
+		}
+		if wsID != "" {
+			if _, err := br.Call("archiveWorkspace", map[string]any{"workspaceId": wsID}, 60*time.Second); err != nil {
+				return actionDoneMsg{what: "Archive workspace", err: err}
+			}
+		}
+		return actionDoneMsg{what: "Closed " + truncate(name, 30), err: nil}
+	}
+}
+
 // openSessionPalette switches workspace the way tmux switches session: only
 // workspaces, no actions.
 // sessionDirsMsg carries the folders a session can start in.
 type sessionDirsMsg struct {
 	dirs []paletteDir
 	err  error
+}
+
+// resync asks the bridge to watch the open agent again after a reconnect, so the
+// transcript keeps up where it left off.
+func (m *Model) resync() tea.Cmd {
+	if m.br == nil || m.selectedID == "" {
+		return nil
+	}
+	return m.watch()
 }
 
 // scanSessionDirs lists the folders a session can start in, on the daemon's
@@ -2760,6 +2833,8 @@ func (m Model) footerNotice() string {
 		return st.Render(" " + m.status)
 	}
 	switch {
+	case m.down && (m.connState == "connecting" || m.connState == "disconnected"):
+		return sYellow.Render(" ● reconnecting…") + sMuted.Render(" · "+m.hostKey+" · "+keyPrefix+" ctrl+r now")
 	case m.down:
 		return sRed.Render(" ● daemon unreachable") + sMuted.Render(" · "+m.hostKey+" · "+keyPrefix+" ctrl+r retry")
 	case m.loaded && (!m.connected || (m.connState != "" && m.connState != "connected")):

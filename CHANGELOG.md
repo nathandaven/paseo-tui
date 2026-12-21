@@ -45,11 +45,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   presentations.
 - The sidebar starts hidden, so a workspace gets the whole window. A state that never recorded a choice
   takes the new default, and once you toggle it that choice sticks.
+- `ctrl+a x` on the last tab of a workspace now closes the session: it asks, then archives the agent and
+  the workspace together, the way `prefix x` ends a tmux window. With another tab left it does nothing.
 - Stopping the agent moved from `s` to `ctrl+a X`, out of the way of the session picker. `ctrl+a x` still
   denies or dismisses whatever the agent waits on, and now closes the pane, shell or subagent tab on
   screen when nothing does, the way `prefix x` kills a tmux pane. A root agent tab stays: closing one
   would archive a working agent, so `a` does that deliberately. A pane's program keeps every plain key,
   `esc` included, and hands over only the prefix.
+
+### Fixed
+
+- A dropped connection comes back on its own: the bridge retries with a backoff, discards the dead
+  connection instead of asking it, re-subscribes the terminal streams and the open agent, and the app says
+  it is reconnecting instead of only failing on the next keystroke. `ctrl+a ctrl+r` still nudges it.
 
 ## [0.12.0] - 2026-11-30
 

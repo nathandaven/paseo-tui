@@ -297,6 +297,8 @@ async function watch(c: Client, agentId: string, tail: number): Promise<void> {
 
 // ---------- connection ----------
 let connecting: Promise<void> | null = null;
+let retryTimer: NodeJS.Timeout | null = null;
+let retryAttempt = 0;
 
 function connect(): Promise<void> {
   if (client) return Promise.resolve();
@@ -304,13 +306,59 @@ function connect(): Promise<void> {
   return connecting;
 }
 
+// dropClient forgets a connection that is gone, so the next connect() builds a new
+// one instead of talking to a dead socket.
+function dropClient(c?: Client): void {
+  if (c && client !== c) return;
+  const dead = client;
+  client = null;
+  unwatch?.();
+  unwatch = null;
+  if (dead) void dead.close().catch(() => {});
+}
+
+// scheduleReconnect keeps trying on its own, backing off, so a daemon that comes
+// back is picked up without restarting the TUI.
+function scheduleReconnect(): void {
+  if (retryTimer) return;
+  const delay = Math.min(500 * 2 ** retryAttempt, 15_000);
+  retryAttempt++;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    emit({ type: "conn", state: "connecting" }); // so the app says it is trying
+    void connect();
+  }, delay);
+}
+
+function cancelReconnect(): void {
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
+}
+
 async function doConnect(): Promise<void> {
   try {
     const c = await connectToDaemon({ target });
     client = c;
     c.subscribeConnectionStatus((state) => {
-      emit({ type: "conn", state: (state as unknown as Json)?.status ?? state });
+      const st = (state ?? {}) as Json;
+      const status = typeof st.status === "string" ? st.status : String(state);
+      emit({
+        type: "conn",
+        state: status,
+        ...(typeof st.reason === "string" ? { reason: st.reason } : {}),
+      });
+      if (status === "connected") {
+        retryAttempt = 0;
+        cancelReconnect();
+        return;
+      }
+      if (status === "connecting" || status === "idle") return;
+      // the transport is gone: keep the app usable and bring a fresh one up
+      dropClient(c);
+      scheduleReconnect();
     });
+    retryAttempt = 0;
+    cancelReconnect();
     emit({ type: "connected", host: describeDaemonTarget(target) });
     await observeAgents(c);
     // older daemons may not stream workspaces. The TUI then derives them from agents
@@ -321,10 +369,18 @@ async function doConnect(): Promise<void> {
     await observeTerminals(c).catch((err) =>
       emit({ type: "warn", message: "terminals unavailable: " + errMessage(err) }),
     );
+    // the terminal streams died with the old connection; a full snapshot puts
+    // whatever is still on each screen back
+    for (const id of [...termStreams.keys()]) {
+      await subscribeTerm(c, id).catch((err) =>
+        emit({ type: "warn", message: "terminal " + id + ": " + errMessage(err) }),
+      );
+    }
     if (watched) await watch(c, watched.agentId, watched.tail);
   } catch (err) {
     client = null;
     emit({ type: "down", code: errCode(err), message: errMessage(err) });
+    scheduleReconnect(); // the daemon may come back on its own
   }
 }
 
@@ -614,6 +670,10 @@ async function handle(req: Json): Promise<unknown> {
       return null;
     }
     case "reconnect":
+      // a manual nudge: throw the old connection away first, so this really dials
+      cancelReconnect();
+      retryAttempt = 0;
+      dropClient();
       await connect();
       return null;
     default:
