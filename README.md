@@ -17,6 +17,8 @@
 - Sidebar togglable and closed by default, session picker under prefix s
 - Prefix [ copy mode - supports basic vim binds such as y, shift v, shift y, /? forward backward search
 
+**No telemetry.** No analytics, no crash reporting, no usage counters. What does leave the machine, and how to turn off the one thing that can, is in [docs/privacy.md](docs/privacy.md).
+
 **ORIGINAL PROJECT**: <https://github.com/emielvangoor/paseo-tui>
 
 > [!NOTE]
