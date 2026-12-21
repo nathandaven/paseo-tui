@@ -53,6 +53,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   would archive a working agent, so `a` does that deliberately. A pane's program keeps every plain key,
   `esc` included, and hands over only the prefix.
 
+### Added
+
+- Copy mode (`ctrl+a [`): the transcript freezes so streaming cannot move the text under the cursor, with
+  vi and tmux motions (`hjkl`, `w`/`b`/`e`, `0`/`^`/`$`, `gg`/`G`, `H`/`M`/`L`, `zz`/`zt`/`zb`, half and
+  full pages), character and line selections (`v`, `V`), `y` and `Y`, and `enter` to copy and stay. It
+  covers agent and subagent tabs, and `ctrl+a [` in a shell tab says terminal copy mode is still to come.
+- Moving between tabs moved off the brackets to `ctrl+a tab` and `shift+tab`, so `[` could become copy
+  mode and `]` stays free.
+
 ### Fixed
 
 - A delegated agent that works in a worktree of its own shows up as that workspace's tab again. Only root

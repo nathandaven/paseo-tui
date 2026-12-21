@@ -118,6 +118,9 @@ func (m *Model) selectedText() string {
 
 // viewportView renders the transcript, with the selection highlighted.
 func (m Model) viewportView() string {
+	if m.cm != nil {
+		return m.cm.view(m.vp.Width, m.vp.Height)
+	}
 	if !m.sel.active {
 		return m.vp.View()
 	}

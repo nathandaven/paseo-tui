@@ -218,12 +218,48 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 | `p` · `ctrl+p` · `:` | Command center: workspaces, agents, actions |
 | `j` / `k` · `↓` / `↑` | Move through the sidebar (`home` / `end`: first / last row). With the sidebar away, or with `ctrl+o` on the content, they scroll the transcript instead |
 | `{` / `}` | Previous / next workspace in tree order (works with the sidebar hidden) |
-| `[` / `]` · `tab` · `1`…`9` | Previous / next tab, or jump to tab N, from anywhere a message box or a shell included (`alt+1…9` too) |
+| `tab` · `shift+tab` · `1`…`9` | Next / previous tab, or jump to tab N, from anywhere a message box or a shell included (`alt+1…9` too) |
+| `[` | Copy mode over the transcript, frozen where it stands (below) |
 | `h` / `←` · `right` · `space` · `z` | Collapse a project · expand it · fold / unfold · collapse all the others |
 | `o` | Group the sidebar by project or by status |
 | `b` · `d` | Sidebar presentation ⇄ tmux presentation · the details panel |
 | `ctrl+o` | Move the keyboard on: the list, the content, the message box. With the sidebar away it swaps the content and the box, and a focused shell takes every key, so there is nothing to swap |
 | `<` `>` · `,` `.` | Resize the sidebar · the details panel (or drag the dividers) |
+
+</details>
+
+<details open>
+<summary><b>Copy mode</b></summary>
+
+`ctrl+a [` freezes the transcript, so the agent keeps streaming while you read, and nothing moves under
+the cursor. The cursor starts on the last line with text, where the prompt is, and the mode reads out at
+the right end of the top row the way tmux does: `[copy] 13/340`, plus `[copy v] … · 38 chars` or
+`[copy V] … · lines 12-14` once something is selected. It reads the agent or subagent tab that is open, not a shell: terminal copy mode is still to
+come, and `ctrl+a [` in a shell tab says so. Leaving puts the live transcript back where you were, at the
+bottom while following or at the offset you had scrolled to.
+
+| Key | Action |
+|---|---|
+| `h` `j` `k` `l` · arrows | Move the cursor, clamped to the line's display cells and scrolled into view |
+| `w` `b` `e` · `W` `B` `E` | Next word, previous word, end of word. The capitals treat punctuation as part of a word, as vi does |
+| `0` · `^` · `$` | First column · first non-blank · last display cell of the line (`home` / `end` too) |
+| `gg` · `G` | First line · last line |
+| `H` `M` `L` | Top, middle and bottom row of the screen |
+| `ctrl+u` `ctrl+d` | Half a page up and down, the cursor staying on screen |
+| `ctrl+b` `ctrl+f` · `pgup` `pgdown` | A whole page back and forward |
+| `zz` `zt` `zb` | Put the cursor line in the middle, at the top, at the bottom |
+| `v` · `V` | Character selection · whole-line selection. Press the same key again to drop it, or the other one to change the kind |
+| `y` · `Y` | Copy the selection and leave · copy the selection and leave, or with none the cursor's line. Unlike tmux's `Y`, an active selection wins over the line |
+| `enter` | Copy the selection, stay in copy mode and clear it, like `copy-pipe` + `clear-selection` in tmux |
+| `q` · `esc` | Leave without copying |
+| wheel · drag | Scroll the snapshot · select on it and copy on release |
+
+A resize keeps the snapshot as it was and moves the window over it. Lines are not re-wrapped, so a long
+one is cut at the new width and the cursor is clamped back on screen.
+
+Not supported: `yy` and `y` + motion operators (`yw`, `y$`, …), the `f` / `F` / `t` / `T` character
+search, `%` bracket matching, marks, registers, search and rectangular blocks. Nothing here is a Vim
+clone: what is listed above is what works.
 
 </details>
 

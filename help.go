@@ -36,7 +36,7 @@ var helpSections = []helpSection{
 		{"U", "plan usage: limits and credits per account; r refreshes"},
 	}},
 	{"Tabs · ctrl+a", [][2]string{
-		{"[ / ] · tab", "previous / next agent tab (shift+tab back)"},
+		{"tab", "next agent tab (shift+tab back)"},
 		{"1 … 9", "jump to tab N (alt+1 … 9 while writing)"},
 		{"u", "subagents; open one as a ↳ tab"},
 		{"w", "close a subagent or terminal tab (or click its ×)"},
@@ -51,6 +51,19 @@ var helpSections = []helpSection{
 		{"ctrl+v", "paste an image (or paste / drop its path)"},
 		{"backspace", "remove the last image (empty message box)"},
 		{"esc", "leave the message box"},
+	}},
+	{"Copy mode · ctrl+a [", [][2]string{
+		{"h j k l · arrows", "move the cursor over the frozen transcript"},
+		{"w / b / e · W / B / E", "next word, previous word, end of word (capitals ignore punctuation)"},
+		{"0 · ^ · $", "first column, first non-blank, last column"},
+		{"gg · G · H · M · L", "first line, last line, top, middle, bottom of the screen"},
+		{"ctrl+u / ctrl+d", "half a page up / down (ctrl+b / ctrl+f, pgup / pgdown: a whole one)"},
+		{"zz · zt · zb", "cursor line to the middle, top, bottom"},
+		{"v · V", "character selection · whole-line selection (the same key drops it)"},
+		{"y", "copy the selection and leave copy mode"},
+		{"Y", "copy the selection and leave, or the cursor's line with none (tmux's Y takes the line regardless)"},
+		{"enter", "copy the selection, stay, and clear it"},
+		{"q · esc", "leave copy mode without copying"},
 	}},
 	{"Agents · ctrl+a", [][2]string{
 		{"n", "new agent in this workspace"},

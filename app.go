@@ -182,6 +182,7 @@ type Model struct {
 	drag           dragTarget
 	modelCache     map[string][]ModelInfo // provider -> models
 	vpLines        []string               // rendered transcript lines, for mouse selection
+	cm             *copyMode              // ctrl+a [: a frozen snapshot of the transcript
 	hist           *promptHistory
 	prefs          *Config     // settings (config.toml), changed in the settings panel (c) or the file
 	dark           bool        // the variant on screen
@@ -641,6 +642,7 @@ func hasAgent(v *wsView, id string) bool {
 // selectWorkspace opens a workspace and one of its tabs: the requested one,
 // else the last one focused there, else the most recently active.
 func (m *Model) selectWorkspace(wsID, agentID string) tea.Cmd {
+	m.cm = nil // another workspace renders another transcript: the snapshot is stale
 	v := m.wsViews[wsID]
 	if v == nil {
 		return nil
@@ -718,6 +720,7 @@ func (m *Model) selectTab(agentID string) tea.Cmd {
 }
 
 func (m *Model) selectItem(t tabItem) tea.Cmd {
+	m.cm = nil // the frozen transcript belongs to the tab that was open
 	from := m.currentKey()
 	if t.termID != "" {
 		m.switchDraft(from, t.key())
@@ -971,6 +974,9 @@ func (m *Model) layout() {
 	m.vp.Height = max(3, vpH)
 	m.render.SetWidth(rightW - 2)
 	m.refreshViewport()
+	if m.cm != nil { // a resize must not rerender the frozen transcript under the cursor
+		m.cm.resize(m.vp.Height)
+	}
 	m.resizeTerms()
 	if m.palette != nil {
 		m.palette.SetSize(m.width, m.height)
@@ -1420,6 +1426,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.paneMouse(msg)
 			return m, nil
 		}
+		if m.cm != nil { // copy mode owns the mouse over its snapshot
+			return m.copyModeMouse(msg)
+		}
 		if m.overlay == ovNone && m.selTerm != "" {
 			if t := m.terms[m.selTerm]; t != nil {
 				ox, oy := m.termOrigin()
@@ -1496,6 +1505,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 const keyPrefix = "ctrl+a"
 
 func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.cm != nil { // copy mode owns every plain key; the prefix still reaches the bindings
+		return m.copyModeKey(k)
+	}
 	if m.overlay == ovPane {
 		// a pane's program gets every key but the prefix, so ctrl+a x can close it
 		switch key := k.String(); {
@@ -1881,10 +1893,8 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		return m, m.cycleTab(1)
 	case "shift+tab":
 		return m, m.cycleTab(-1)
-	case "]":
-		return m, m.cycleTab(1)
 	case "[":
-		return m, m.cycleTab(-1)
+		return m.openCopyMode()
 	case "}":
 		return m, m.stepTree(1)
 	case "{":
@@ -2931,7 +2941,7 @@ func (m Model) viewMain(h int) string {
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, msg)
 	}
 
-	head := m.viewHead(v, w)
+	head := m.topRight(m.viewHead(v, w), w)
 
 	if m.selTerm != "" {
 		if t := m.terms[m.selTerm]; t != nil {
@@ -3000,6 +3010,23 @@ func (m Model) viewMain(h int) string {
 	parts = append(parts, m.composerStatus(*a, w))
 
 	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(strings.Join(parts, "\n"))
+}
+
+// topRight overlays the copy mode readout on the head's first row, at the right
+// end where tmux shows it. The tab bar in the tmux presentation already carries
+// it, so that one is left alone.
+func (m Model) topRight(head string, w int) string {
+	if m.cm == nil || m.tmux() || head == "" {
+		return head
+	}
+	note := sMuted.Render(m.cm.indicator(max(8, w/3)))
+	if lipgloss.Width(note) >= w {
+		return head
+	}
+	lines := strings.Split(head, "\n")
+	first := ansi.Truncate(lines[0], max(0, w-lipgloss.Width(note)-1), "")
+	lines[0] = first + strings.Repeat(" ", max(1, w-lipgloss.Width(first)-lipgloss.Width(note))) + note
+	return strings.Join(lines, "\n")
 }
 
 // composerStatus is the line under the message box: activity on the left, the
@@ -3310,8 +3337,14 @@ func (m Model) statusLayout(v *wsView, w int) (string, []tabSpan) {
 		line += tabs[i].s
 		col += tabs[i].w
 	}
-	if meta := m.statusMeta(v, max(0, w-col-2)); meta != "" {
-		line += strings.Repeat(" ", max(1, w-col-lipgloss.Width(meta))) + meta
+	right := m.statusMeta(v, max(0, w-col-2))
+	if m.cm != nil { // copy mode reads out where the meta sat, as tmux does
+		if ind := m.cm.indicator(max(0, w-col-2)); ind != "" {
+			right = ind
+		}
+	}
+	if right != "" {
+		line += strings.Repeat(" ", max(1, w-col-lipgloss.Width(right))) + right
 	}
 	return ansi.Truncate(line, w, ""), spans
 }
