@@ -897,3 +897,33 @@ func TestCopyModeSearchWideAndCase(t *testing.T) {
 		t.Fatal("n without a search did something")
 	}
 }
+
+// Every match of the last search keeps a mark, so the whole search shows at once
+// the way tmux leaves it, with the current hit in the selection's reverse.
+func TestCopySearchMarksEveryMatch(t *testing.T) {
+	m := inCopy(tmuxModel(120, 30), "beta one beta", "nope", "beta two")
+	m = pressAll(m, "/", "b", "e", "t", "a", "enter")
+
+	rows := strings.Split(m.cm.view(120, 4), "\n")
+	if got := strings.Count(rows[0], findStyle); got != 1 {
+		t.Fatalf("line 0 marks %d hits, want one plain hit beside the cursor: %q", got, rows[0])
+	}
+	if !strings.Contains(rows[0], selStyle+"eta") || !strings.Contains(rows[0], curStyle) {
+		t.Fatalf("the current hit is not in the selection's reverse under the cursor: %q", rows[0])
+	}
+	if got := strings.Count(rows[2], findStyle); got != 1 {
+		t.Fatalf("line 2 marks %d hits, want one: %q", got, rows[2])
+	}
+	if strings.Contains(rows[1], findStyle) || strings.Contains(rows[1], selStyle) {
+		t.Fatalf("a line without a hit is marked: %q", rows[1])
+	}
+}
+
+// A query that finds nothing marks nothing.
+func TestCopySearchWithoutAHitMarksNothing(t *testing.T) {
+	m := inCopy(tmuxModel(120, 30), "alpha", "beta")
+	m = pressAll(m, "/", "z", "z", "enter")
+	if strings.Contains(m.cm.view(120, 3), findStyle) {
+		t.Fatal("a search without a hit left marks behind")
+	}
+}

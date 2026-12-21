@@ -254,7 +254,7 @@ bottom while following or at the offset you had scrolled to.
 | `y` · `Y` | Copy the selection and leave · copy the selection and leave, or with none the cursor's line. Unlike tmux's `Y`, an active selection wins over the line |
 | `enter` | Copy the selection, stay in copy mode and clear it, like `copy-pipe` + `clear-selection` in tmux |
 | `/` · `?` | Search forwards · backwards. The query is typed on the top row's left, as tmux shows its prompt |
-| `n` · `N` | Next match · the one before, wrapping around the transcript |
+| `n` · `N` | Next match · the one before, wrapping around the transcript. Every hit keeps a mark, and the one under the cursor keeps the selection's reverse |
 | `q` · `esc` | Leave without copying |
 | wheel · drag | Scroll the snapshot · select on it and copy on release |
 

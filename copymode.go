@@ -25,6 +25,7 @@ type copyMode struct {
 	line    bool   // V: it covers whole lines
 	pending rune   // the first half of gg, zz, zt or zb
 	query   string // the search, as typed
+	last    string // the search that found something, whose matches stay marked
 	editing bool   // the query is being typed
 	back    bool   // the search runs backwards (?  and N)
 	off     int    // first snapshot line on screen
@@ -372,6 +373,7 @@ func (cm *copyMode) search(back, skipCurrent bool) bool {
 		if idx < 0 {
 			continue
 		}
+		cm.last = cm.query // every match keeps a mark, not only the one the cursor lands on
 		cm.moveTo(textPos{line: line, col: cm.cols[line][idx]})
 		return true
 	}
@@ -449,7 +451,6 @@ func (cm *copyMode) startSearch(back bool) {
 func (cm *copyMode) view(width, height int) string {
 	cm.h = max(1, height)
 	cm.ensureVisible()
-	a, b := cm.ordered()
 	rows := make([]string, 0, cm.h)
 	for r := 0; r < cm.h; r++ {
 		i := cm.off + r
@@ -457,51 +458,109 @@ func (cm *copyMode) view(width, height int) string {
 			rows = append(rows, "")
 			continue
 		}
-		line := cm.lines[i]
-		if cm.sel && i >= a.line && i <= b.line {
-			line = cm.highlight(i, a, b, cm.lines[i])
-		}
-		if i == cm.cur.line {
-			line = cm.markCursor(i, line)
-		}
-		rows = append(rows, lipgloss.NewStyle().MaxWidth(width).Render(line))
+		rows = append(rows, lipgloss.NewStyle().MaxWidth(width).Render(cm.paintLine(i, cm.lines[i])))
 	}
 	return strings.Join(rows, "\n")
 }
 
-const selStyle = "\x1b[7m" // reverse: what the transcript's own selection uses
+const (
+	selStyle  = "\x1b[7m"          // reverse: what the transcript's own selection uses
+	findStyle = "\x1b[43m\x1b[30m" // yellow on black: a hit of the last search
+	curStyle  = "\x1b[7m\x1b[1m"   // reverse and bold: the cell under the cursor
+)
 
-// highlight marks the selected cells of one line, keeping its colours.
-func (cm *copyMode) highlight(i int, a, b textPos, line string) string {
+// paintLine draws a line with everything copy mode marks on it: the hits of the
+// last search, the selection and the cursor cell. One pass decides the style of
+// each display cell, because painting them one after another in escape codes
+// leaks one style into the next mark.
+func (cm *copyMode) paintLine(i int, line string) string {
 	w := max(cm.widths[i], 1)
-	from, to := 0, w
-	if !cm.line {
-		if i == a.line {
-			from = min(a.col, w)
-		}
-		if i == b.line {
-			to = min(cm.cellEnd(i, b.col), w)
+	cells := make([]string, w)
+	put := func(from, to int, style string) {
+		for c := max(0, from); c < min(to, w); c++ {
+			cells[c] = style
 		}
 	}
-	if from >= to {
-		return line
+	if cm.last != "" {
+		for _, h := range cm.hits(i) {
+			style := findStyle
+			if cm.cur.line == i && cm.cur.col >= h.from && cm.cur.col < h.to {
+				style = selStyle // the hit the cursor sits on
+			}
+			put(h.from, h.to, style)
+		}
 	}
-	body := ansi.Strip(ansi.Cut(line, from, to))
-	if strings.TrimSpace(body) == "" {
-		return line // empty space: nothing to mark
+	if cm.sel {
+		a, b := cm.ordered()
+		if i >= a.line && i <= b.line {
+			from, to := 0, w
+			if !cm.line {
+				if i == a.line {
+					from = min(a.col, w)
+				}
+				if i == b.line {
+					to = min(cm.cellEnd(i, b.col), w)
+				}
+			}
+			if from < to && strings.TrimSpace(ansi.Strip(ansi.Cut(line, from, to))) != "" {
+				put(from, to, selStyle)
+			}
+		}
 	}
-	return ansi.Truncate(line, from, "") + "\x1b[0m" + selStyle + body + "\x1b[0m" + ansi.TruncateLeft(line, to, "")
+	if i == cm.cur.line {
+		put(cm.cur.col, max(cm.cellEnd(i, cm.cur.col), cm.cur.col+1), curStyle)
+	}
+
+	rs, cols := cm.rs[i], cm.cols[i]
+	var out strings.Builder
+	at := 0
+	for j := 0; j < len(rs); {
+		c := cols[j]
+		style := ""
+		if c < w {
+			style = cells[c]
+		}
+		end, k := c+max(1, runewidth.RuneWidth(rs[j])), j+1
+		for ; k < len(rs); k++ {
+			c2 := cols[k]
+			next := ""
+			if c2 < w {
+				next = cells[c2]
+			}
+			if next != style {
+				break
+			}
+			end = c2 + max(1, runewidth.RuneWidth(rs[k]))
+		}
+		seg := ansi.Cut(line, at, end)
+		if style == "" {
+			out.WriteString(seg)
+		} else {
+			out.WriteString("\x1b[0m" + style + ansi.Strip(seg) + "\x1b[0m")
+		}
+		at, j = end, k
+	}
+	out.WriteString(ansi.TruncateLeft(line, at, ""))
+	return out.String()
 }
 
-// markCursor puts a block under the cursor cell, wide characters whole.
-func (cm *copyMode) markCursor(i int, line string) string {
-	col := cm.cur.col
-	end := cm.cellEnd(i, col)
-	body := ansi.Strip(ansi.Cut(line, col, end))
-	if body == "" {
-		body = " "
+// hits finds every occurrence of the last search on a line, in display columns.
+func (cm *copyMode) hits(i int) []struct{ from, to int } {
+	q := []rune(strings.ToLower(cm.last))
+	rs, cols := cm.rs[i], cm.cols[i]
+	var found []struct{ from, to int }
+	for k := 0; k+len(q) <= len(rs); k++ {
+		if !strings.EqualFold(string(rs[k:k+len(q)]), cm.last) {
+			continue
+		}
+		last := k + len(q) - 1
+		found = append(found, struct{ from, to int }{
+			from: cols[k],
+			to:   cols[last] + max(1, runewidth.RuneWidth(rs[last])),
+		})
+		k += len(q) - 1
 	}
-	return ansi.Truncate(line, col, "") + "\x1b[0m\x1b[7m\x1b[1m" + body + "\x1b[0m" + ansi.TruncateLeft(line, end, "")
+	return found
 }
 
 // prompt is the search line as it is typed, on the status line's left, the way
