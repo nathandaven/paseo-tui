@@ -62,6 +62,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Moving between tabs moved off the brackets to `ctrl+a tab` and `shift+tab`, so `[` could become copy
   mode and `]` stays free.
 
+- Copy mode searches: `/` forwards, `?` backwards, `n` and `N` step through the matches and wrap, with
+  the query typed on the top row's left where tmux shows its prompt.
+- `ctrl+g` writes the prompt in `$EDITOR` and brings it back into the message box.
+
+### Changed
+
+- One chrome row, in both presentations: the tab bar runs the whole width above the sidebar and the
+  content, so opening the sidebar moves nothing but the divider. The keys and the model sit under the
+  message box instead of in a footer, and a shell tab is a plain pane with no frame.
+- The sidebar groups by status by default.
+- `alt+1`…`9` jump to sessions, since `ctrl+a 1`…`9` already jump to tabs.
+
 ### Fixed
 
 - A delegated agent that works in a worktree of its own shows up as that workspace's tab again. Only root

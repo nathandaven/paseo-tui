@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -20,11 +21,14 @@ type copyMode struct {
 	widths  []int    // display width of each line
 	cur     textPos
 	anchor  textPos
-	sel     bool // a selection exists
-	line    bool // V: it covers whole lines
-	pending rune // the first half of gg, zz, zt or zb
-	off     int  // first snapshot line on screen
-	h       int  // rows the transcript has
+	sel     bool   // a selection exists
+	line    bool   // V: it covers whole lines
+	pending rune   // the first half of gg, zz, zt or zb
+	query   string // the search, as typed
+	editing bool   // the query is being typed
+	back    bool   // the search runs backwards (?  and N)
+	off     int    // first snapshot line on screen
+	h       int    // rows the transcript has
 	// what the live transcript showed before entering, to go back to it
 	savedOff    int
 	savedFollow bool
@@ -330,6 +334,116 @@ func (cm *copyMode) visual(lines bool) {
 	}
 }
 
+// search moves the cursor to the next match of the query, forwards or backwards,
+// wrapping around the snapshot. Lines are compared without colour and by rune, so
+// wide characters land on their own display column.
+func (cm *copyMode) search(back, skipCurrent bool) bool {
+	q := []rune(strings.ToLower(cm.query))
+	if len(q) == 0 {
+		return false
+	}
+	n := len(cm.lines)
+	start := cm.cur.line
+	col := runeAt(cm.cols[cm.cur.line], cm.cur.col)
+	for step := 0; step < n; step++ {
+		line := start + step
+		if back {
+			line = start - step
+		}
+		line = ((line % n) + n) % n
+		rs := cm.rs[line]
+		from, upto := 0, len(rs)
+		if step == 0 { // the rest of the line the cursor is on comes first
+			if back {
+				upto = col
+			} else {
+				from = col
+				if skipCurrent { // n must not stay on the match it is on
+					from = col + 1
+				}
+			}
+		}
+		idx := -1
+		if back {
+			idx = runeLastIndex(rs, q, upto)
+		} else {
+			idx = runeIndex(rs, q, from)
+		}
+		if idx < 0 {
+			continue
+		}
+		cm.moveTo(textPos{line: line, col: cm.cols[line][idx]})
+		return true
+	}
+	return false
+}
+
+// runeIndex is the first rune index of q in rs at or after from, or -1.
+func runeIndex(rs, q []rune, from int) int {
+	for i := max(0, from); i+len(q) <= len(rs); i++ {
+		if runeMatch(rs, q, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+// runeLastIndex is the last rune index of q in rs before upto, or -1.
+func runeLastIndex(rs, q []rune, upto int) int {
+	for i := min(upto, len(rs)) - len(q); i >= 0; i-- {
+		if runeMatch(rs, q, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+// runeMatch compares case-insensitively at one offset.
+func runeMatch(rs, q []rune, at int) bool {
+	if at < 0 || at+len(q) > len(rs) {
+		return false
+	}
+	for j, r := range q {
+		if unicode.ToLower(rs[at+j]) != r {
+			return false
+		}
+	}
+	return true
+}
+
+// searchKey handles the query as it is typed, before the motions see the key.
+func (m Model) searchKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	cm := m.cm
+	switch k.String() {
+	case "esc", "ctrl+c":
+		cm.editing, cm.query = false, ""
+	case "enter":
+		cm.editing = false
+		if !cm.search(cm.back, false) {
+			m.setStatus("No match for "+cm.query, true)
+		}
+	case "backspace":
+		if cm.query == "" {
+			cm.editing = false
+			return m, nil
+		}
+		r := []rune(cm.query)
+		cm.query = string(r[:len(r)-1])
+	case "space":
+		cm.query += " "
+	default:
+		if k.Type == tea.KeyRunes && !k.Alt {
+			cm.query += string(k.Runes)
+		}
+	}
+	return m, nil
+}
+
+// startSearch opens the prompt line, forwards with / and backwards with ?.
+func (cm *copyMode) startSearch(back bool) {
+	cm.editing, cm.back, cm.query = true, back, ""
+}
+
 // view draws the snapshot with the cursor and the selection marked, and the mode
 // on its bottom row: the transcript keeps its height, so the screen never grows.
 func (cm *copyMode) view(width, height int) string {
@@ -388,6 +502,19 @@ func (cm *copyMode) markCursor(i int, line string) string {
 		body = " "
 	}
 	return ansi.Truncate(line, col, "") + "\x1b[0m\x1b[7m\x1b[1m" + body + "\x1b[0m" + ansi.TruncateLeft(line, end, "")
+}
+
+// prompt is the search line as it is typed, on the status line's left, the way
+// tmux shows its copy-mode prompt.
+func (cm *copyMode) prompt() (string, bool) {
+	if !cm.editing {
+		return "", false
+	}
+	lead := "/"
+	if cm.back {
+		lead = "?"
+	}
+	return lead + cm.query, true
 }
 
 // indicator is the copy mode readout tmux puts at the right of the status line:
@@ -519,6 +646,28 @@ func (m Model) copyModeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleActionKey(k)
 	case ks == keyPrefix:
 		m.prefix = true
+		return m, nil
+	}
+
+	if cm.editing { // the query is being typed
+		return m.searchKey(k)
+	}
+	if ks == "/" || ks == "?" {
+		cm.startSearch(ks == "?")
+		return m, nil
+	}
+	switch ks {
+	case "n", "N":
+		if cm.query == "" {
+			return m, nil
+		}
+		back := cm.back
+		if ks == "N" {
+			back = !back
+		}
+		if !cm.search(back, true) {
+			m.setStatus("No match for "+cm.query, true)
+		}
 		return m, nil
 	}
 

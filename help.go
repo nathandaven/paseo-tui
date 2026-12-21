@@ -31,13 +31,14 @@ var helpSections = []helpSection{
 		{"h / ← · →", "collapse / expand a project (nothing to fold without the sidebar)"},
 		{"space · enter", "fold / unfold the project under the cursor"},
 		{"z", "collapse all other projects"},
-		{"o", "group the sidebar by project / by status"},
+		{"o", "group the sidebar by status / by project (status is the default)"},
 		{"H", "history: all agents, archived ones too; enter restores"},
 		{"U", "plan usage: limits and credits per account; r refreshes"},
 	}},
 	{"Tabs · ctrl+a", [][2]string{
 		{"tab", "next agent tab (shift+tab back)"},
-		{"1 … 9", "jump to tab N (alt+1 … 9 while writing)"},
+		{"1 … 9", "jump to tab N"},
+		{"alt+1 … 9", "jump to session N, plain, tabs included"},
 		{"u", "subagents; open one as a ↳ tab"},
 		{"w", "close a subagent or terminal tab (or click its ×)"},
 	}},
@@ -50,6 +51,7 @@ var helpSections = []helpSection{
 		{"tab · ⇧tab", "next / previous tab while writing"},
 		{"ctrl+v", "paste an image (or paste / drop its path)"},
 		{"backspace", "remove the last image (empty message box)"},
+		{"ctrl+g", "write the prompt in $EDITOR instead, and come back with it"},
 		{"esc", "leave the message box"},
 	}},
 	{"Copy mode · ctrl+a [", [][2]string{
@@ -63,6 +65,8 @@ var helpSections = []helpSection{
 		{"y", "copy the selection and leave copy mode"},
 		{"Y", "copy the selection and leave, or the cursor's line with none (tmux's Y takes the line regardless)"},
 		{"enter", "copy the selection, stay, and clear it"},
+		{"/ · ?", "search forward · backward, the query on the top row"},
+		{"n · N", "next match · the one before"},
 		{"q · esc", "leave copy mode without copying"},
 	}},
 	{"Agents · ctrl+a", [][2]string{

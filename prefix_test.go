@@ -49,8 +49,8 @@ func TestPrefixArmsAndDispatches(t *testing.T) {
 	if !m.prefix {
 		t.Fatal("ctrl+a should arm the prefix")
 	}
-	if !strings.Contains(m.viewFooter(), "PREFIX") {
-		t.Fatalf("footer does not show the prefix: %q", m.viewFooter())
+	if !strings.Contains(m.footerNotice(), "PREFIX") {
+		t.Fatalf("the notice row does not show the prefix: %q", m.footerNotice())
 	}
 
 	mm, _ = m.handleKey(runes("?"))
@@ -290,7 +290,7 @@ func TestSidebarStartsHidden(t *testing.T) {
 
 	s := loadState("host")
 	s.HideSidebar = false
-	s.SidebarSet = true
+	s.SidebarSet, s.SidebarDefault = true, true
 	saveState("host", s)
 	if got := loadState("host"); got.HideSidebar {
 		t.Fatal("a saved choice to show the sidebar was not kept")

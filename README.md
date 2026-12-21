@@ -28,7 +28,7 @@ It works with your local Paseo daemon or any remote one, over SSH or the network
   daemon in real time. Nothing is polled.
 - **The desktop's mental model.** A sidebar of projects and numbered workspaces with status at a glance:
   needs input, failed, working, ready to review. Agents appear as tabs on top of each workspace, with their
-  model and thinking level. Group by project or by status.
+  model and thinking level. Grouped by status by default, or by project.
 - **Start work fast.** `N` opens **New workspace**: pick the project, the project directory or a fresh
   **git worktree**, the branch to start from, the provider, model and thinking level, then type the task.
   The daemon names the workspace and branch after your prompt.
@@ -218,10 +218,11 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 | `p` · `ctrl+p` · `:` | Command center: workspaces, agents, actions |
 | `j` / `k` · `↓` / `↑` | Move through the sidebar (`home` / `end`: first / last row). With the sidebar away, or with `ctrl+o` on the content, they scroll the transcript instead |
 | `{` / `}` | Previous / next workspace in tree order (works with the sidebar hidden) |
-| `tab` · `shift+tab` · `1`…`9` | Next / previous tab, or jump to tab N, from anywhere a message box or a shell included (`alt+1…9` too) |
+| `tab` · `shift+tab` · `1`…`9` | Next / previous tab, or jump to tab N, from anywhere a message box or a shell included |
+| `alt+1`…`9` | Jump to session N in the sidebar order, which needs no prefix since it is not something inside a tab |
 | `[` | Copy mode over the transcript, frozen where it stands (below) |
 | `h` / `←` · `right` · `space` · `z` | Collapse a project · expand it · fold / unfold · collapse all the others |
-| `o` | Group the sidebar by project or by status |
+| `o` | Group the sidebar by status (the default) or by project |
 | `b` · `d` | Sidebar presentation ⇄ tmux presentation · the details panel |
 | `ctrl+o` | Move the keyboard on: the list, the content, the message box. With the sidebar away it swaps the content and the box, and a focused shell takes every key, so there is nothing to swap |
 | `<` `>` · `,` `.` | Resize the sidebar · the details panel (or drag the dividers) |
@@ -234,7 +235,8 @@ its tab: switching tabs brings back what you typed there, and sending clears it.
 `ctrl+a [` freezes the transcript, so the agent keeps streaming while you read, and nothing moves under
 the cursor. The cursor starts on the last line with text, where the prompt is, and the mode reads out at
 the right end of the top row the way tmux does: `[copy] 13/340`, plus `[copy v] … · 38 chars` or
-`[copy V] … · lines 12-14` once something is selected. It reads the agent or subagent tab that is open, not a shell: terminal copy mode is still to
+`[copy V] … · lines 12-14` once something is selected. A search puts its query at the left of that row,
+like tmux's copy-mode prompt. It reads the agent or subagent tab that is open, not a shell: terminal copy mode is still to
 come, and `ctrl+a [` in a shell tab says so. Leaving puts the live transcript back where you were, at the
 bottom while following or at the offset you had scrolled to.
 
@@ -251,6 +253,8 @@ bottom while following or at the offset you had scrolled to.
 | `v` · `V` | Character selection · whole-line selection. Press the same key again to drop it, or the other one to change the kind |
 | `y` · `Y` | Copy the selection and leave · copy the selection and leave, or with none the cursor's line. Unlike tmux's `Y`, an active selection wins over the line |
 | `enter` | Copy the selection, stay in copy mode and clear it, like `copy-pipe` + `clear-selection` in tmux |
+| `/` · `?` | Search forwards · backwards. The query is typed on the top row's left, as tmux shows its prompt |
+| `n` · `N` | Next match · the one before, wrapping around the transcript |
 | `q` · `esc` | Leave without copying |
 | wheel · drag | Scroll the snapshot · select on it and copy on release |
 
@@ -273,6 +277,7 @@ clone: what is listed above is what works.
 | `/clear` · `/new` · `/exit` · `/q` | Handled by paseo-tui, as in the desktop: `/exit` archives the agent; `/clear` archives it and opens a fresh one with the same setup |
 | `↑` / `↓` (in the composer) | Previous / next prompt from history |
 | `ctrl+v` | Paste an image from the clipboard (pasting or dropping an image path works too) |
+| `ctrl+g` | Write the prompt in `$EDITOR` instead, in the full screen the way tmux's `prefix e` does, and come back with what you saved |
 | `n` | New agent in this workspace (a new tab) |
 | `N` | New workspace (project directory or worktree, branch, provider, model, thinking) |
 | `f` | Fork the agent: a new tab (or, via *Where*, a new workspace) with the same provider, model and mode that starts from its chat history |

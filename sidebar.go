@@ -174,25 +174,18 @@ func (m *Model) projectKeyOf(v *wsView) string {
 
 // ---------- rendering ----------
 
-// sidebarHead is the title and any notice lines above the rows.
+// sidebarHead is any notice above the rows. There is no title: the tab row above
+// the sidebar says where you are, so a heading under it was one line too many.
 func (m Model) sidebarHead() []string {
-	title := " Workspaces"
-	if m.state.GroupByStatus {
-		title = " Workspaces · by status"
+	switch {
+	case !m.loaded:
+		return []string{" " + m.spin.View() + sMuted.Render(" loading…")}
+	case m.down:
+		return []string{sRed.Render(" Daemon unreachable")}
+	case len(m.rows) == 0:
+		return []string{sMuted.Render(" No workspaces on this host."), sMuted.Render(" press n to start an agent")}
 	}
-	st := sBold
-	if m.focus == focusList {
-		st = sAccent
-	}
-	head := []string{st.Render(title), ""}
-	if !m.loaded {
-		head = append(head, " "+m.spin.View()+sMuted.Render(" loading…"))
-	} else if m.down {
-		head = append(head, sRed.Render(" Daemon unreachable"))
-	} else if len(m.rows) == 0 {
-		head = append(head, sMuted.Render(" No workspaces on this host."), sMuted.Render(" press n to start an agent"))
-	}
-	return head
+	return nil
 }
 
 // sidebarStart is the first visible row: the cursor stays in view, and the
@@ -392,13 +385,15 @@ func ago(t time.Time) string {
 // ---------- persisted UI state ----------
 
 type uiState struct {
-	Collapsed     map[string]bool `json:"collapsed"`
-	HideSidebar   bool            `json:"hideSidebar"`
-	SidebarSet    bool            `json:"sidebarSet,omitempty"` // the choice in HideSidebar is the user's, not the default
-	GroupByStatus bool            `json:"groupByStatus"`
-	ShowDetails   bool            `json:"showDetails"`
-	SidebarWidth  int             `json:"sidebarWidth,omitempty"`
-	DetailsWidth  int             `json:"detailsWidth,omitempty"`
+	Collapsed      map[string]bool `json:"collapsed"`
+	HideSidebar    bool            `json:"hideSidebar"`
+	SidebarSet     bool            `json:"sidebarSet,omitempty"`     // the choice in HideSidebar is the user's, not the default
+	SidebarDefault bool            `json:"sidebarDefault,omitempty"` // set once the sidebar starts hidden by default
+	GroupByStatus  bool            `json:"groupByStatus"`
+	GroupSet       bool            `json:"groupSet,omitempty"` // the grouping is the user's choice, not the default
+	ShowDetails    bool            `json:"showDetails"`
+	SidebarWidth   int             `json:"sidebarWidth,omitempty"`
+	DetailsWidth   int             `json:"detailsWidth,omitempty"`
 	// remembered New workspace choices, like the desktop
 	NewIsolation string `json:"newIsolation,omitempty"` // "local" | "worktree"
 	NewProvider  string `json:"newProvider,omitempty"`
@@ -419,7 +414,9 @@ func statePath() string {
 // loadState reads what the UI remembered for a host. A state that never recorded
 // a sidebar choice gets the full-screen default: the pane gets the whole window.
 func loadState(host string) *uiState {
-	s := &uiState{Collapsed: map[string]bool{}, HideSidebar: true}
+	// a fresh state is the tmux presentation, grouped by status: what the window
+	// shows until the user says otherwise
+	s := &uiState{Collapsed: map[string]bool{}, HideSidebar: true, GroupByStatus: true}
 	b, err := os.ReadFile(statePath())
 	if err != nil {
 		return s
@@ -430,8 +427,14 @@ func loadState(host string) *uiState {
 		if s.Collapsed == nil {
 			s.Collapsed = map[string]bool{}
 		}
+		if !s.SidebarDefault { // hidden is the default, and stays so until it is asked for
+			s.HideSidebar = true
+		}
 		if !s.SidebarSet {
 			s.HideSidebar = true
+		}
+		if !s.GroupSet { // a state from before grouping had a default: status it is
+			s.GroupByStatus = true
 		}
 	}
 	return s

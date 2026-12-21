@@ -42,10 +42,10 @@ func TestStatusLineIsTheOnlyChrome(t *testing.T) {
 	if got := m.headLines(); got != 1 {
 		t.Fatalf("headLines=%d in tmux mode, want 1", got)
 	}
-	if got := m.bodyH(); got != m.height {
-		t.Fatalf("bodyH=%d, want the whole window (%d) with no footer", got, m.height)
+	if got := m.bodyH(); got != m.height-1 {
+		t.Fatalf("bodyH=%d, want the window minus the tab row (%d)", got, m.height-1)
 	}
-	head := m.viewHead(m.wsViews["ws-1"], m.mainW())
+	head := m.viewHeadRow(m.width, m.bodyH())
 	if strings.Contains(head, "\n") {
 		t.Fatalf("the status line wrapped: %q", head)
 	}
@@ -60,7 +60,7 @@ func TestStatusLineIsTheOnlyChrome(t *testing.T) {
 func TestStatusLineFitsNarrowAndWide(t *testing.T) {
 	for _, w := range []int{24, 40, 80, 200} {
 		m := tmuxModel(w, 20)
-		line := m.viewHead(m.wsViews["ws-1"], m.mainW())
+		line := m.viewHeadRow(m.width, m.bodyH())
 		if n := ansi.StringWidth(line); n > w {
 			t.Errorf("width %d: status line is %d wide: %q", w, n, ansi.Strip(line))
 		}
@@ -91,19 +91,53 @@ func TestTmuxViewFillsTheWindow(t *testing.T) {
 	}
 }
 
-// The sidebar presentation keeps its tree and its footer.
+// The sidebar presentation has the same furniture: the tab row above it all and
+// the keys under the message box, so opening the sidebar shifts nothing but the
+// divider.
 func TestExpandedViewKeepsTheFurniture(t *testing.T) {
 	m := tmuxModel(120, 30)
 	m.state.HideSidebar = false
+	m.layout()
 	out := m.View()
-	if !strings.Contains(out, "Workspaces") {
-		t.Error("the sidebar is missing from the expanded view")
+	if !strings.Contains(out, "fix the tab bar") {
+		t.Error("the sidebar's rows are missing from the expanded view")
 	}
-	if !strings.Contains(ansi.Strip(out), "p find") {
-		t.Error("the footer is missing from the expanded view")
+	if strings.Contains(out, "Workspaces") {
+		t.Error("the sidebar still has a title over its rows")
+	}
+	lines := strings.Split(ansi.Strip(out), "\n")
+	if n := len(lines); n != m.height {
+		t.Fatalf("%d lines, want %d", n, m.height)
+	}
+	if !strings.Contains(lines[0], "1:fix the tab bar") {
+		t.Errorf("the tab row is not the first line: %q", lines[0])
+	}
+	// the bar starts at the window's left edge, above the sidebar, not to its right
+	if m.sidebarW() == 0 || !strings.HasPrefix(lines[0], " 1:") {
+		t.Errorf("the tabs are not above the sidebar: %q", lines[0])
+	}
+	// the message box's instructions are on screen with the sidebar out too
+	if !strings.Contains(out, "enter send") {
+		t.Error("the keys under the message box are missing")
+	}
+}
+
+// A terminal is a pane with no frame in either presentation: the sidebar does not
+// put a border around it.
+func TestTerminalIsUnframedWithTheSidebar(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.state.HideSidebar = false
+	m.selTerm = "t1"
+	m.layout()
+	out := m.View()
+	if strings.Contains(out, "╭") {
+		t.Fatal("the terminal got a frame with the sidebar out")
 	}
 	if n := len(strings.Split(out, "\n")); n != m.height {
 		t.Fatalf("%d lines, want %d", n, m.height)
+	}
+	if !strings.HasPrefix(ansi.Strip(out), " 1:") {
+		t.Fatalf("the tab row does not start at the left edge: %q", ansi.Strip(out)[:40])
 	}
 }
 
@@ -112,15 +146,14 @@ func TestExpandedViewKeepsTheFurniture(t *testing.T) {
 func TestTmuxTerminalFillsTheBody(t *testing.T) {
 	m := tmuxModel(100, 30)
 	m.selTerm = "t1"
-	head := m.viewHead(m.wsViews["ws-1"], m.mainW())
-	out := m.termTabView(m.terms["t1"], head, m.mainW(), m.bodyH())
+	out := m.termTabView(m.terms["t1"], m.mainW(), m.bodyH())
 	if strings.Contains(out, "╭") {
 		t.Fatal("the terminal kept its frame in tmux mode")
 	}
-	if n := len(strings.Split(out, "\n")); n != m.height {
-		t.Fatalf("%d lines, want %d", n, m.height)
+	if n := len(strings.Split(out, "\n")); n != m.bodyH() {
+		t.Fatalf("%d lines, want the %d body rows", n, m.bodyH())
 	}
-	wantW, wantH := m.mainW(), m.bodyH()-m.headLines()
+	wantW, wantH := m.mainW(), m.bodyH()
 	if gotW, gotH := m.termTabSize(); gotW != max(2, wantW) || gotH != max(2, wantH) {
 		t.Fatalf("termTabSize=%dx%d, want %dx%d", gotW, gotH, wantW, wantH)
 	}
@@ -392,7 +425,7 @@ func TestStatusLineNeverOverflows(t *testing.T) {
 	for _, w := range []int{20, 33, 47, 60, 80, 100, 160} {
 		for _, sel := range []string{"a-1", v.agents[len(v.agents)-1].ID} {
 			m.width, m.selectedID = w, sel
-			line := m.viewHead(v, m.mainW())
+			line := m.viewHeadRow(m.width, m.bodyH())
 			if n := ansi.StringWidth(line); n > m.mainW() {
 				t.Errorf("width %d, tab %s: status line is %d wide: %q", w, sel, n, ansi.Strip(line))
 			}
@@ -653,5 +686,29 @@ func TestConnectionStateFollowsTheBridge(t *testing.T) {
 	}
 	if cmd == nil {
 		t.Fatal("a reconnect did not ask for the open agent's stream again")
+	}
+}
+
+// Picking a tab keeps the keyboard where it was when the sidebar is on screen:
+// the tree stays usable, so selecting tabs does not drop the reader into the box.
+func TestSelectingATabKeepsFocusWithTheSidebar(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.state.HideSidebar = false
+	m.focus = focusList
+	m.layout()
+
+	m.selectItem(tabItem{agentID: "a-2"})
+	if m.selectedID != "a-2" {
+		t.Fatalf("selected %q, want the tab that was picked", m.selectedID)
+	}
+	if m.focus == focusInput {
+		t.Fatal("picking a tab dropped the keyboard into the message box")
+	}
+
+	// with the sidebar away the agent tab holds the keyboard, as a shell does
+	away := tmuxModel(120, 30)
+	away.selectItem(tabItem{agentID: "a-2"})
+	if away.focus != focusInput {
+		t.Fatalf("focus=%v with the sidebar away, want the message box", away.focus)
 	}
 }

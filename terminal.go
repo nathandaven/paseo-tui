@@ -124,10 +124,9 @@ func (m *Model) resizeTerms() {
 // termTabSize is the room a terminal tab has for its screen: the main column
 // under the header, without the box's border and its title row.
 func (m Model) termTabSize() (int, int) {
-	if m.tmux() { // no frame around it, and the status line is the only chrome
-		return max(2, m.mainW()), max(2, m.bodyH()-m.headLines())
-	}
-	return max(2, m.mainW()-2), max(2, m.bodyH()-m.headLines()-3)
+	// a terminal tab is a pane: no frame in either presentation, so it takes the
+	// whole main column under the tab row
+	return max(2, m.mainW()), max(2, m.bodyH())
 }
 
 // openTerm creates a terminal in the workspace's directory and shows it. The
@@ -443,17 +442,11 @@ func (m Model) termName(id string) string {
 // termTabView draws a terminal in the main column, under the workspace header.
 // In the tmux presentation it fills the window below the status line, without a
 // frame: the status line already names the shell and its directory.
-func (m Model) termTabView(t *daemonTerm, head string, w, h int) string {
+func (m Model) termTabView(t *daemonTerm, w, h int) string {
+	// a shell is a pane, not a box: no frame, and none of the message box's
+	// chrome, so it matches the tmux presentation with the sidebar either way
 	lines := t.screenLines(t.w, t.h)
-	if m.tmux() {
-		body := lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(strings.Join(lines, "\n"))
-		return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(head + "\n" + body)
-	}
-	title := sAccent.Render(" "+t.info.Name) + sMuted.Render(" · "+shortHome(t.info.Cwd))
-	keys := sMuted.Render("plain keys reach it · " + keyPrefix + " w close ")
-	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cAccent).
-		Render(rightAlign(title, keys, max(20, w-4)) + "\n" + strings.Join(lines, "\n"))
-	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(head + "\n" + box)
+	return lipgloss.NewStyle().Width(w).Height(h).MaxHeight(h).Render(strings.Join(lines, "\n"))
 }
 
 // screenLines renders the emulator, clipped to its size and padded to fill it.

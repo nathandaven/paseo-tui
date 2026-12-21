@@ -800,3 +800,100 @@ func TestCopyModeWheelScrollsTheSnapshot(t *testing.T) {
 		t.Fatal("the wheel scrolled the live transcript behind copy mode")
 	}
 }
+
+// / searches forward and ? backward, n and N step through the matches, and the
+// query is typed on the chrome row's left the way tmux shows its prompt.
+func TestCopyModeSearch(t *testing.T) {
+	m := inCopy(tmuxModel(120, 30), "alpha beta", "gamma delta", "beta again", "omega")
+	cm := m.cm
+
+	m = pressAll(m, "/")
+	if q, on := cm.prompt(); !on || q != "/" {
+		t.Fatalf("prompt=%q on=%v, want an empty forward search", q, on)
+	}
+	m = pressAll(m, "b", "e", "t", "a")
+	if q, _ := cm.prompt(); q != "/beta" {
+		t.Fatalf("prompt=%q, want /beta", q)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "/beta") {
+		t.Fatalf("the prompt is not on screen: %q", ansi.Strip(m.View()))
+	}
+
+	m = pressAll(m, "enter")
+	if cm.cur != (textPos{line: 0, col: 6}) {
+		t.Fatalf("search landed on %+v, want the first beta", cm.cur)
+	}
+	m = pressAll(m, "n")
+	if cm.cur.line != 2 {
+		t.Fatalf("n landed on line %d, want the next match", cm.cur.line)
+	}
+	m = pressAll(m, "n") // wraps back to the first match
+	if cm.cur.line != 0 {
+		t.Fatalf("n did not wrap, landed on line %d", cm.cur.line)
+	}
+	m = pressAll(m, "N") // N goes the other way
+	if cm.cur.line != 2 {
+		t.Fatalf("N landed on line %d, want the match above", cm.cur.line)
+	}
+
+	m = pressAll(m, "G") // backwards search from the end
+	m = pressAll(m, "?")
+	m = pressAll(m, "g", "a", "m", "m", "a", "enter")
+	if cm.cur != (textPos{line: 1, col: 0}) {
+		t.Fatalf("? landed on %+v, want gamma", cm.cur)
+	}
+}
+
+// A search that finds nothing says so and leaves the cursor where it was, and esc
+// while typing leaves no query behind.
+func TestCopyModeSearchEdges(t *testing.T) {
+	m := inCopy(tmuxModel(120, 30), "alpha", "beta", "gamma")
+	cm := m.cm
+	before := cm.cur
+
+	m = pressAll(m, "/", "z", "z", "z", "enter")
+	if cm.cur != before {
+		t.Fatalf("a failed search moved the cursor to %+v", cm.cur)
+	}
+	if !m.isErr || !strings.Contains(m.status, "No match") {
+		t.Fatalf("status %q (error %v), want it to say the search found nothing", m.status, m.isErr)
+	}
+
+	m = pressAll(m, "/", "a", "l")
+	if _, on := cm.prompt(); !on {
+		t.Fatal("esc did not close the prompt")
+	}
+	m = pressAll(m, "esc")
+	if _, on := cm.prompt(); on {
+		t.Fatal("esc left the prompt open")
+	}
+	if cm.query != "" {
+		t.Fatalf("esc left the query %q behind", cm.query)
+	}
+	if m.cm == nil {
+		t.Fatal("esc closed copy mode instead of the prompt")
+	}
+}
+
+// n without a search, and case, and wide characters: the search reads the
+// stripped text in display cells.
+func TestCopyModeSearchWideAndCase(t *testing.T) {
+	m := inCopy(tmuxModel(120, 30), "x", "\x1b[32m世界 wide\x1b[0m", "last")
+	cm := m.cm
+	m = pressAll(m, "/", "W", "I", "D", "E", "enter")
+	if cm.cur.line != 1 {
+		t.Fatalf("case-insensitive search landed on line %d", cm.cur.line)
+	}
+	// 世 界 are two cells each, so "wide" starts at display column 5
+	if cm.cur.col != 5 {
+		t.Fatalf("search landed on column %d, want 5", cm.cur.col)
+	}
+
+	m = inCopy(tmuxModel(120, 30), "alpha")
+	cm = m.cm
+	before := cm.cur
+	m = pressAll(m, "n")
+	if cm.cur != before || m.cm == nil {
+		t.Fatal("n without a search did something")
+	}
+}
