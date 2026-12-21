@@ -3156,15 +3156,56 @@ func (m Model) viewHeadRow(w, bodyH int) string {
 	return bar
 }
 
-// viewRuleRow is the divider under the tab bar, running the whole width. Where
-// the sidebar's divider meets it, the two meet as a tee.
+// viewRuleRow is the divider under the tab bar: the window's top edge, with each
+// pane's label inline in the line the way tmux's pane borders carry theirs, and
+// the pane without the keyboard dimmed so the split says where you are.
 func (m Model) viewRuleRow(w int) string {
-	style := lipgloss.NewStyle().Foreground(m.dividerColor(dragSidebar))
-	rule := strings.Repeat("─", w)
-	if cut := m.sideWidth(); cut > 0 && cut < w { // the column the sidebar's line sits in
-		rule = strings.Repeat("─", cut) + "┬" + strings.Repeat("─", max(0, w-cut-1))
+	cut := m.sideWidth() // the column the sidebar's line sits in
+	if cut <= 0 || cut >= w {
+		return m.ruleWithLabel("", w, false)
 	}
-	return style.Render(ansi.Truncate(rule, w, ""))
+	side := m.focus == focusList
+	tee := lipgloss.NewStyle().Foreground(m.dividerColor(dragSidebar)).Render("┬")
+	left := m.ruleWithLabel(m.sidebarLabel(), cut, side)
+	right := m.ruleWithLabel(m.mainLabel(), w-cut-1, !side)
+	return ansi.Truncate(left+tee+right, w, "")
+}
+
+// ruleWithLabel is a piece of that line, the label inline near its left. A dimmed
+// label belongs to the pane that does not have the keyboard.
+func (m Model) ruleWithLabel(label string, w int, active bool) string {
+	rule := lipgloss.NewStyle().Foreground(m.dividerColor(dragSidebar))
+	limit := w - 3 // a rule and a space before the label, a space after it
+	if label == "" || limit < 6 {
+		return rule.Render(strings.Repeat("─", w))
+	}
+	label = truncate(ansi.Strip(label), limit)
+	st := sFaint
+	if active {
+		st = sBold
+	}
+	rest := max(0, w-lipgloss.Width(label)-3)
+	return rule.Render("─") + " " + st.Render(label) + " " + rule.Render(strings.Repeat("─", rest))
+}
+
+// sidebarLabel is what the sidebar holds and how it is ordered.
+func (m Model) sidebarLabel() string {
+	if m.state != nil && m.state.GroupByStatus {
+		return "workspaces · by status"
+	}
+	return "workspaces · by project"
+}
+
+// mainLabel is the name of what is open in the content pane.
+func (m Model) mainLabel() string {
+	it, ok := m.currentTab()
+	if !ok {
+		return ""
+	}
+	name, _, _ := m.tabParts(it, 40)
+	name = ansi.Strip(name)
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "↳ "), ">_ ")
+	return name
 }
 
 // headMeta is where you are and what state the workspace is in, most important

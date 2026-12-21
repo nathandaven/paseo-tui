@@ -120,6 +120,9 @@ var (
 	sGreen, sYellow, sRed   lipgloss.Style
 	sBlue, sBold, sItalic   lipgloss.Style
 	sUserBar, sTab, sTabSel lipgloss.Style
+	// sFaint is a label for the pane that does not have the keyboard: the grey of
+	// sMuted taken down a stop, so the focused pane reads first
+	sFaint lipgloss.Style
 	// sTabNow is the focused tab on tmux's status line: the terminal's own green,
 	// the colour tmux paints it with, so the line reads as the window you are in
 	sTabNow lipgloss.Style
@@ -142,6 +145,7 @@ func applyTheme(dark bool) {
 	cDiffDelBg = lipgloss.Color(t.delBg)
 
 	sMuted = lipgloss.NewStyle().Foreground(cMuted)
+	sFaint = lipgloss.NewStyle().Foreground(cMuted).Faint(true)
 	sAccent = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
 	sGreen = lipgloss.NewStyle().Foreground(cGreen)
 	sYellow = lipgloss.NewStyle().Foreground(cYellow)

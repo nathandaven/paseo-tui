@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 )
@@ -767,37 +768,48 @@ func TestFocusOnAShellAfterSwappingSessions(t *testing.T) {
 	}
 }
 
-// The tab bar has a divider row under it, and the sidebar's divider meets it in a
-// tee, so the row above the panes belongs to both without cutting any text.
+// The tab bar has a divider row under it, with each pane's label inline in the
+// line and the pane without the keyboard dimmed, as tmux draws its pane borders.
 func TestTheTabBarHasADividerRowUnderIt(t *testing.T) {
 	m := tmuxModel(120, 30)
 	m.state.HideSidebar = false
+	m.focus = focusList // the tree has the keyboard
 	m.layout()
-	rows := strings.Split(ansi.Strip(m.View()), "\n")
+	rows := strings.Split(m.View(), "\n")
 
-	if !strings.HasPrefix(rows[0], " 1:") {
-		t.Fatalf("the tabs moved off the top row: %q", rows[0])
-	}
-	if strings.Contains(rows[0], "│") {
-		t.Fatalf("the tab row carries a divider of its own: %q", rows[0])
+	if !strings.HasPrefix(ansi.Strip(rows[0]), " 1:") {
+		t.Fatalf("the tabs moved off the top row: %q", ansi.Strip(rows[0]))
 	}
 	if m.headLines() != 2 {
 		t.Fatalf("headLines=%d with the sidebar on screen, want the bar and its divider", m.headLines())
 	}
-	rule := []rune(rows[1])
-	if len(rule) != m.width {
-		t.Fatalf("the divider row is %d wide, want %d", len(rule), m.width)
+	rule, plain := rows[1], ansi.Strip(rows[1])
+	if lipgloss.Width(rule) != m.width {
+		t.Fatalf("the divider row is %d wide, want %d", lipgloss.Width(rule), m.width)
 	}
 	// the tee stands where the sidebar's line does, so the two read as one line
-	line := strings.IndexRune(rows[2], '│')
+	line := indexRune([]rune(ansi.Strip(rows[2])), '│')
 	if line < 0 {
-		t.Fatalf("the sidebar has no line to line up with: %q", rows[2])
+		t.Fatalf("the sidebar has no line to line up with: %q", ansi.Strip(rows[2]))
 	}
-	if rule[line] != '┬' {
-		t.Fatalf("the tee sits at column %d and the sidebar's line at %d: %q", strings.IndexRune(rows[1], '┬'), line, rows[1])
+	if tee := indexRune([]rune(plain), '┬'); tee != line {
+		t.Fatalf("the tee sits at column %d and the sidebar's line at %d: %q", tee, line, plain)
 	}
-	if strings.Count(rows[1], "─") != m.width-1 {
-		t.Fatalf("the divider row is not one line of rules: %q", rows[1])
+	if !strings.Contains(rule, sBold.Render("workspaces")) {
+		t.Fatalf("the sidebar label is not the one in use: %q", rule)
+	}
+	if !strings.Contains(rule, sFaint.Render("fix the tab bar")) {
+		t.Fatalf("the content's label is not dimmed while the tree has the keys: %q", rule)
+	}
+
+	m.focus = focusInput // the message box takes them back
+	m.layout()
+	rule, plain = strings.Split(m.View(), "\n")[1], ansi.Strip(strings.Split(m.View(), "\n")[1])
+	if !strings.Contains(rule, sFaint.Render("workspaces")) {
+		t.Fatalf("the sidebar label did not dim: %q", rule)
+	}
+	if !strings.Contains(rule, sBold.Render("fix the tab bar")) {
+		t.Fatalf("the content's label did not light up: %q", rule)
 	}
 
 	m.state.HideSidebar = true
@@ -806,7 +818,20 @@ func TestTheTabBarHasADividerRowUnderIt(t *testing.T) {
 		t.Fatalf("headLines=%d with the sidebar away, want no divider row", m.headLines())
 	}
 	rows = strings.Split(ansi.Strip(m.View()), "\n")
-	if strings.Contains(rows[1], "─") {
+	if strings.Contains(rows[1], "─") || strings.Contains(rows[1], "workspaces") {
 		t.Fatalf("the divider row stayed with the sidebar away: %q", rows[1])
 	}
+	if strings.Contains(strings.Split(m.View(), "\n")[0], "workspaces") {
+		t.Fatal("the label stayed in the tab bar with the sidebar away")
+	}
+}
+
+// indexRune is the display column of the first r in rs, or -1.
+func indexRune(rs []rune, r rune) int {
+	for i, c := range rs {
+		if c == r {
+			return i
+		}
+	}
+	return -1
 }

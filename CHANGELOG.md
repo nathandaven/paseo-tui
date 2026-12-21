@@ -70,9 +70,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - The tab bar runs the whole width above the sidebar and the content. With the sidebar on screen a divider
-  row sits under it, closing off the top of both panes and meeting the sidebar's line in a tee, as tmux
-  draws its panes; with the sidebar away there is nothing to close off, so the row goes and the content
-  starts under the tabs. The keys and the model sit under the message box instead of in a footer, and a
+  row sits under it, closing off the top of both panes, meeting the sidebar's line in a tee and carrying
+  each pane's label inline in the rule the way tmux's pane borders do. The pane without the keyboard has
+  its label dimmed, so the row says where you are without a second status line. With the sidebar away
+  there is nothing to close off, so the row goes and the content starts under the tabs. The keys and the model sit under the message box instead of in a footer, and a
   shell tab is a plain pane with no frame.
 - The sidebar has no title of its own, since the tab row above it already says where you are.
 - The sidebar groups by status by default.
