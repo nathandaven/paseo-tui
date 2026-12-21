@@ -2890,6 +2890,20 @@ func (m Model) bodyH() int {
 	return max(1, m.height-m.headLines())
 }
 
+// statusNotice is the last thing that happened, kept for a few seconds: what was
+// copied, what a key refused to do, how a command went. It sits in the top right
+// corner where tmux shows its display-message.
+func (m Model) statusNotice() string {
+	if m.status == "" || time.Since(m.statusT) >= 8*time.Second {
+		return ""
+	}
+	st := sGreen
+	if m.isErr {
+		st = sRed
+	}
+	return truncate(st.Render(m.status), max(12, m.width/2))
+}
+
 // footerNotice: what must be seen even without the footer line: the connection
 // state, the latest message (for 8 seconds), or an available update.
 func (m Model) footerNotice() string {
@@ -2898,13 +2912,6 @@ func (m Model) footerNotice() string {
 	}
 	if m.prefix { // the next key goes to an action, which matters more than any notice
 		return sAccent.Bold(true).Render(" "+keyPrefix) + sGreen.Bold(true).Render(" PREFIX")
-	}
-	if m.status != "" && time.Since(m.statusT) < 8*time.Second {
-		st := sGreen
-		if m.isErr {
-			st = sRed
-		}
-		return st.Render(" " + m.status)
 	}
 	switch {
 	case m.down && (m.connState == "connecting" || m.connState == "disconnected"):
@@ -3406,6 +3413,14 @@ func (m Model) statusLayout(v *wsView, w int) (string, []tabSpan) {
 	if m.cm != nil { // copy mode reads out where the meta sat, as tmux does
 		if ind := m.cm.indicator(max(0, w-col-2)); ind != "" {
 			right = ind
+		}
+	}
+	if st := m.statusNotice(); st != "" { // the corner is where tmux shows a message
+		right = st
+		if m.cm != nil {
+			if ind := m.cm.indicator(max(0, w/4)); ind != "" {
+				right += "  " + ind
+			}
 		}
 	}
 	if right != "" {

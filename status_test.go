@@ -835,3 +835,31 @@ func indexRune(rs []rune, r rune) int {
 	}
 	return -1
 }
+
+// A transient message sits in the top right corner, where tmux shows a
+// display-message, and never on the bottom row.
+func TestStatusMessagesSitInTheTopRightCorner(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.setStatus("Copied 72 characters", false)
+	m.layout()
+	rows := strings.Split(ansi.Strip(m.View()), "\n")
+
+	if !strings.Contains(rows[0], "Copied 72 characters") {
+		t.Fatalf("the message is not in the corner: %q", rows[0])
+	}
+	if !strings.HasSuffix(strings.TrimRight(rows[0], " "), "Copied 72 characters") {
+		t.Fatalf("the message is not at the right end of the row: %q", rows[0])
+	}
+	if strings.Contains(rows[len(rows)-1], "Copied") {
+		t.Fatalf("the message is still on the bottom row: %q", rows[len(rows)-1])
+	}
+
+	m.setStatus("No match for wibble", true) // an error reads from the same corner
+	m.layout()
+	if got := strings.Split(m.View(), "\n")[0]; !strings.Contains(ansi.Strip(got), "No match for wibble") {
+		t.Fatalf("the error did not reach the corner: %q", ansi.Strip(got))
+	}
+	if !strings.Contains(strings.Split(m.View(), "\n")[0], sRed.Render("No match")) {
+		t.Fatal("the error lost its colour in the corner")
+	}
+}

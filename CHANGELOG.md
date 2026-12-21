@@ -77,6 +77,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   there is nothing to close off, so the row goes and the content starts under the tabs. The keys and the model sit under the message box instead of in a footer, and a
   shell tab is a plain pane with no frame.
 - The sidebar has no title of its own, since the divider row under the tab bar carries its label.
+- Short-lived messages ("Copied 72 characters", "No match for …", what a key refused) sit in the top
+  right corner of the tab bar, where tmux shows its display-message, instead of floating on the bottom
+  row where they covered the message box's last line.
 - `ctrl+a esc` leaves a shell for the tree, opening the sidebar first when it is away. A shell keeps
   every plain key, so the prefix is the way out without stopping the program.
 - The sidebar groups by status by default.
