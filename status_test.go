@@ -36,14 +36,15 @@ func tmuxModel(w, h int) Model {
 	return m
 }
 
-// The tmux presentation has one chrome row, and no footer.
+// The tmux presentation has one chrome row, the tab bar, and no footer. The
+// divider is the sidebar's top edge, so it only appears with the sidebar.
 func TestStatusLineIsTheOnlyChrome(t *testing.T) {
 	m := tmuxModel(120, 30)
 	if got := m.headLines(); got != 1 {
-		t.Fatalf("headLines=%d in tmux mode, want 1", got)
+		t.Fatalf("headLines=%d with the sidebar away, want the tab bar alone", got)
 	}
 	if got := m.bodyH(); got != m.height-1 {
-		t.Fatalf("bodyH=%d, want the window minus the tab row (%d)", got, m.height-1)
+		t.Fatalf("bodyH=%d, want the window minus the tab bar (%d)", got, m.height-1)
 	}
 	head := m.viewHeadRow(m.width, m.bodyH())
 	if strings.Contains(head, "\n") {
@@ -116,8 +117,9 @@ func TestExpandedViewKeepsTheFurniture(t *testing.T) {
 	if m.sidebarW() == 0 || !strings.HasPrefix(lines[0], " 1:") {
 		t.Errorf("the tabs are not above the sidebar: %q", lines[0])
 	}
-	// the message box's instructions are on screen with the sidebar out too
-	if !strings.Contains(out, "enter send") {
+	// the keys under the message box are on screen in this presentation too, and
+	// they say what the keyboard does there: pick a tab, or write
+	if !strings.Contains(out, "i write · enter message") {
 		t.Error("the keys under the message box are missing")
 	}
 }
@@ -157,7 +159,7 @@ func TestTmuxTerminalFillsTheBody(t *testing.T) {
 	if gotW, gotH := m.termTabSize(); gotW != max(2, wantW) || gotH != max(2, wantH) {
 		t.Fatalf("termTabSize=%dx%d, want %dx%d", gotW, gotH, wantW, wantH)
 	}
-	if ox, oy := m.termOrigin(); ox != 0 && m.sidebarW() == 0 || oy != 1 {
+	if ox, oy := m.termOrigin(); ox != 0 && m.sidebarW() == 0 || oy != m.headLines() {
 		t.Fatalf("termOrigin=%d,%d, want the first row of the body", ox, oy)
 	}
 }
@@ -710,5 +712,101 @@ func TestSelectingATabKeepsFocusWithTheSidebar(t *testing.T) {
 	away.selectItem(tabItem{agentID: "a-2"})
 	if away.focus != focusInput {
 		t.Fatalf("focus=%v with the sidebar away, want the message box", away.focus)
+	}
+}
+
+// With the sidebar away, swapping tabs puts the keyboard on the tab that opened:
+// the message box for an agent, the pane itself for a shell.
+func TestFocusFollowsTheTabWhenTheSidebarIsAway(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.focus = focusList
+
+	m.selectItem(tabItem{agentID: "a-2"})
+	if m.focus != focusInput {
+		t.Fatalf("agent tab: focus=%v, want the message box", m.focus)
+	}
+	if !m.input.Focused() {
+		t.Fatal("agent tab: the message box does not have the cursor")
+	}
+
+	m.selectItem(tabItem{termID: "t1"})
+	if m.focus != focusContent {
+		t.Fatalf("shell tab: focus=%v, want the content", m.focus)
+	}
+	if m.input.Focused() {
+		t.Fatal("shell tab: the message box kept the cursor")
+	}
+
+	// back to an agent, and then a session swap, which selects a tab too
+	m.selectItem(tabItem{agentID: "a-1"})
+	if m.focus != focusInput {
+		t.Fatalf("agent tab again: focus=%v", m.focus)
+	}
+	other := &wsView{ws: &Workspace{ID: "ws-2", Title: ptr("second session")}}
+	other.agents = []Agent{{ID: "b-1", Name: "other agent"}}
+	m.wsViews["ws-2"] = other
+	m.agents = append(m.agents, other.agents...)
+	m.selectWorkspace("ws-2", "")
+	if m.focus != focusInput || m.selectedID != "b-1" {
+		t.Fatalf("session swap: focus=%v tab=%q, want the box on b-1", m.focus, m.selectedID)
+	}
+}
+
+// A session with a shell tab open keeps the keyboard on the shell.
+func TestFocusOnAShellAfterSwappingSessions(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.focus = focusInput
+	m.selectItem(tabItem{termID: "t1"})
+	m.lastTab["ws-1"] = tabItem{termID: "t1"}.key()
+
+	other := &wsView{ws: &Workspace{ID: "ws-2", Title: ptr("second session")}}
+	m.wsViews["ws-2"] = other
+	m.selectWorkspace("ws-1", "")
+	if m.focus != focusContent || m.selTerm != "t1" {
+		t.Fatalf("focus=%v selTerm=%q, want the shell to keep every key", m.focus, m.selTerm)
+	}
+}
+
+// The tab bar has a divider row under it, and the sidebar's divider meets it in a
+// tee, so the row above the panes belongs to both without cutting any text.
+func TestTheTabBarHasADividerRowUnderIt(t *testing.T) {
+	m := tmuxModel(120, 30)
+	m.state.HideSidebar = false
+	m.layout()
+	rows := strings.Split(ansi.Strip(m.View()), "\n")
+
+	if !strings.HasPrefix(rows[0], " 1:") {
+		t.Fatalf("the tabs moved off the top row: %q", rows[0])
+	}
+	if strings.Contains(rows[0], "│") {
+		t.Fatalf("the tab row carries a divider of its own: %q", rows[0])
+	}
+	if m.headLines() != 2 {
+		t.Fatalf("headLines=%d with the sidebar on screen, want the bar and its divider", m.headLines())
+	}
+	rule := []rune(rows[1])
+	if len(rule) != m.width {
+		t.Fatalf("the divider row is %d wide, want %d", len(rule), m.width)
+	}
+	// the tee stands where the sidebar's line does, so the two read as one line
+	line := strings.IndexRune(rows[2], '│')
+	if line < 0 {
+		t.Fatalf("the sidebar has no line to line up with: %q", rows[2])
+	}
+	if rule[line] != '┬' {
+		t.Fatalf("the tee sits at column %d and the sidebar's line at %d: %q", strings.IndexRune(rows[1], '┬'), line, rows[1])
+	}
+	if strings.Count(rows[1], "─") != m.width-1 {
+		t.Fatalf("the divider row is not one line of rules: %q", rows[1])
+	}
+
+	m.state.HideSidebar = true
+	m.layout()
+	if m.headLines() != 1 {
+		t.Fatalf("headLines=%d with the sidebar away, want no divider row", m.headLines())
+	}
+	rows = strings.Split(ansi.Strip(m.View()), "\n")
+	if strings.Contains(rows[1], "─") {
+		t.Fatalf("the divider row stayed with the sidebar away: %q", rows[1])
 	}
 }

@@ -204,9 +204,9 @@ says otherwise. It works from the message box and from a shell too: a prefixed k
 never a character in a draft. An agent tab holds the keyboard the way a shell tab does, so plain keys type
 straight into the field; `esc` steps out, and `ctrl+o` moves around. Pressed twice, `ctrl+a` hands the key on to whatever has the keyboard.
 Readline keeps its beginning of line, and vim its last buffer. `ctrl+a b` flips between
-two presentations, and the app starts in the tmux one: a single status line with numbered tabs on the left
-and where you are on the right, no sidebar and no footer. The other keeps the sidebar tree and the bottom
-bar. Both put the message input between two rules that run the full width, with what the agent is doing,
+two presentations, and the app starts in the tmux one: a tab bar with numbered tabs on the left and where
+you are on the right, a divider row under it, no sidebar and no footer. The other keeps the sidebar tree
+and the bottom bar. Both put the message input between two rules that run the full width, with what the agent is doing,
 its model and its keys on the line below, so the field has no frame to lose itself in. A draft belongs to
 its tab: switching tabs brings back what you typed there, and sending clears it.
 

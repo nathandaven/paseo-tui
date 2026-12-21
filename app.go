@@ -228,6 +228,7 @@ func NewModel(cfg BridgeConfig) Model {
 	applyTheme(dark)
 
 	ta := newComposer()
+	ta.Focus() // the default focus is the message box, so it has to be listening
 
 	sp := spinner.New()
 	sp.Spinner = spinner.MiniDot
@@ -725,10 +726,7 @@ func (m *Model) selectItem(t tabItem) tea.Cmd {
 	if t.termID != "" {
 		m.switchDraft(from, t.key())
 		m.openTermTab(t.termID)
-		if m.focus == focusInput { // the shell takes every key, so the box steps back
-			m.focus = focusList
-			m.input.Blur()
-		}
+		m.focusCurrent()
 		return m.ensureTerm(m.terms[t.termID])
 	}
 	m.selTerm = ""
@@ -744,22 +742,35 @@ func (m *Model) selectItem(t tabItem) tea.Cmd {
 		m.selSub, m.selectedID = nil, t.agentID
 	}
 	m.switchDraft(from, t.key())
-	if m.selSub != nil {
-		if m.focus == focusInput {
-			m.focus = focusList
+	m.focusCurrent()
+	return m.watch()
+}
+
+// focusCurrent gives the keyboard to whichever tab is open, so swapping tabs
+// never leaves it behind. With the sidebar away that is the tab itself: the
+// message box for an agent, the pane for a shell. With the tree on screen the
+// list keeps the keyboard, so the next pick is another tab.
+func (m *Model) focusCurrent() {
+	if !m.tmux() {
+		if m.focus == focusInput && (m.selTerm != "" || m.selSub != nil) {
+			m.focus = focusList // the box has nowhere to type here
 			m.input.Blur()
 		}
-	} else if m.tmux() { // an agent tab has the keyboard, as a shell tab does
-		// only with the sidebar away: with the tree on screen, picking a tab keeps
-		// the keyboard on the list so the next pick is another tab
-		m.focus = focusInput
-		m.input.Focus()
-	} else if m.focus == focusInput {
-		m.input.Focus()
-	} else {
-		m.input.Blur()
+		return
 	}
-	return m.watch()
+	switch {
+	case m.selTerm != "", m.selSub != nil:
+		m.focus = focusContent // the pane takes every plain key
+		m.input.Blur()
+	default:
+		if m.current() == nil {
+			m.focus = focusContent
+			m.input.Blur()
+			return
+		}
+		m.focus = focusInput // an agent tab holds the keyboard, as a shell does
+		m.input.Focus()
+	}
 }
 
 func (m *Model) tabsOf(wsID string) []tabItem {
@@ -1670,6 +1681,9 @@ func (m Model) composerKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openPalette()
 	}
 	var c tea.Cmd
+	if !m.input.Focused() { // typing must never fall into a box that is not listening
+		m.input.Focus()
+	}
 	m.input.SetHeight(composerMaxLines) // edit at full height so the box never scrolls when it fits
 	m.input, c = m.input.Update(k)
 	m.fitInput()
@@ -2002,6 +2016,7 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		m.state.SidebarSet, m.state.SidebarDefault = true, true // an explicit choice survives the next start
 		saveState(m.hostKey, m.state)
 		m.layout()
+		m.focusCurrent() // with the tree away the tab takes the keys back
 	case "enter", "i":
 		if r := m.cursorRow(); k.String() == "enter" && r != nil && r.kind == rowProject && !m.state.HideSidebar {
 			m.setCollapsed(r.key, !m.state.Collapsed[r.key])
@@ -2777,9 +2792,13 @@ func (m Model) View() string {
 	}
 	bodyH := m.bodyH()
 
-	// the tab bar runs the whole width, above the sidebar and the content, so
-	// showing the sidebar moves nothing but the divider
+	// the tab bar runs the whole width, above the sidebar and the content, and the
+	// divider row under it is the sidebar's top edge: with no sidebar there is
+	// nothing to close off, so the row goes
 	head := m.viewHeadRow(m.width, bodyH)
+	if m.showDivider() {
+		head = lipgloss.JoinVertical(lipgloss.Left, head, m.viewRuleRow(m.width))
+	}
 
 	main := m.viewMain(bodyH)
 	if m.detailsW() > 0 {
@@ -2847,9 +2866,9 @@ func (m Model) centerOver(screen, box string) string {
 
 // bodyH: the rows above the footer. The footer line goes away with the keyboard hints.
 func (m Model) bodyH() int {
-	// one chrome row, the tab bar, and the keys live under the message box in
+	// the tab bar and its divider, and the keys live under the message box in
 	// both presentations; messages float on the last row
-	return max(1, m.height-1)
+	return max(1, m.height-m.headLines())
 }
 
 // footerNotice: what must be seen even without the footer line: the connection
@@ -3014,9 +3033,9 @@ func (m Model) composerStatus(a Agent, w int) string {
 		parts = append(parts, part{b, 2})
 	}
 	if m.prefs.General.KeyboardHints {
-		hint := "enter send · esc done"
-		if a.Status == "idle" {
-			hint = "i write · enter message"
+		hint := "i write · enter message"
+		if m.focus == focusInput {
+			hint = "enter send · esc done"
 		}
 		parts = append(parts, part{sMuted.Render(hint), 0})
 	}
@@ -3102,8 +3121,18 @@ func (m Model) composerBox(content string, w int) string {
 	return rule + "\n" + content + "\n" + rule
 }
 
-// headLines is the one chrome row the window has: the tab bar over everything.
-func (m Model) headLines() int { return 1 }
+// showDivider says whether the window has a divider row under the tab bar. It is
+// the sidebar's top edge, so it exists only while the sidebar does.
+func (m Model) showDivider() bool { return m.state != nil && !m.state.HideSidebar }
+
+// headLines is the chrome over everything: the tab bar, and the divider under it
+// when the sidebar is on screen.
+func (m Model) headLines() int {
+	if m.showDivider() {
+		return 2
+	}
+	return 1
+}
 
 // viewHeadRow is that row, tabs on the left and where you are on the right, as
 // tmux puts its window list and its status-right.
@@ -3125,6 +3154,17 @@ func (m Model) viewHeadRow(w, bodyH int) string {
 		return ansi.Truncate(left+strings.Repeat(" ", pad)+right, w, "")
 	}
 	return bar
+}
+
+// viewRuleRow is the divider under the tab bar, running the whole width. Where
+// the sidebar's divider meets it, the two meet as a tee.
+func (m Model) viewRuleRow(w int) string {
+	style := lipgloss.NewStyle().Foreground(m.dividerColor(dragSidebar))
+	rule := strings.Repeat("─", w)
+	if cut := m.sideWidth(); cut > 0 && cut < w { // the column the sidebar's line sits in
+		rule = strings.Repeat("─", cut) + "┬" + strings.Repeat("─", max(0, w-cut-1))
+	}
+	return style.Render(ansi.Truncate(rule, w, ""))
 }
 
 // headMeta is where you are and what state the workspace is in, most important
@@ -3391,10 +3431,10 @@ func (m *Model) closeTab(t tabItem) tea.Cmd {
 	return nil
 }
 
-// clickTab handles mouse clicks on the tab bar (row 2 of the screen).
+// clickTab handles mouse clicks on the tab bar, the window's top row.
 func (m *Model) clickTab(msg tea.MouseMsg) (bool, tea.Cmd) {
 	v := m.wsViews[m.selWS]
-	if v == nil || msg.Y != m.headLines()-1 || msg.Action != tea.MouseActionPress {
+	if v == nil || msg.Y != 0 || msg.Action != tea.MouseActionPress {
 		return false, nil
 	}
 	x := msg.X - m.sidebarW()

@@ -9,9 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - A tmux-style presentation, which is how the app now starts. Instead of a header row, a tab bar and a
-  footer, there is one status line: numbered tabs on the left, project, branch, PR, diff and the agent's
-  state on the right, cut down rather than wrapped when the window is narrow. The tab you are in is bold
-  in the terminal's own green, the colour tmux paints it with. The transcript and the
+  footer, there is a tab bar with a divider row under it: numbered tabs on the left, project, branch, PR,
+  diff and the agent's state on the right, cut down rather than wrapped when the window is narrow. The tab
+  you are in is bold in the terminal's own green, the colour tmux paints it with. The transcript and the
   shells get the rest of the window. The message input sits between two rules that run edge to edge, with
   the activity, the model and the send hints on the line under it: no frame, no sample text, just the
   cursor. `ctrl+a b` flips back to the sidebar presentation, with its tree and bottom bar.
@@ -63,19 +63,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   mode and `]` stays free.
 
 - Copy mode searches: `/` forwards, `?` backwards, `n` and `N` step through the matches and wrap, with
-  the query typed on the top row's left where tmux shows its prompt.
+  the query typed on the top row's left where tmux shows its prompt. Every hit of the search keeps a mark
+  after you stop typing, so the whole search is on screen and not only the one the cursor landed on.
 - `ctrl+g` writes the prompt in `$EDITOR` and brings it back into the message box.
 
 ### Changed
 
-- One chrome row, in both presentations: the tab bar runs the whole width above the sidebar and the
-  content, so opening the sidebar moves nothing but the divider. The keys and the model sit under the
-  message box instead of in a footer, and a shell tab is a plain pane with no frame.
+- The tab bar runs the whole width above the sidebar and the content. With the sidebar on screen a divider
+  row sits under it, closing off the top of both panes and meeting the sidebar's line in a tee, as tmux
+  draws its panes; with the sidebar away there is nothing to close off, so the row goes and the content
+  starts under the tabs. The keys and the model sit under the message box instead of in a footer, and a
+  shell tab is a plain pane with no frame.
+- The sidebar has no title of its own, since the tab row above it already says where you are.
 - The sidebar groups by status by default.
 - `alt+1`…`9` jump to sessions, since `ctrl+a 1`…`9` already jump to tabs.
 
 ### Fixed
 
+- Typing reaches the message box again after a tab or session swap with the sidebar away, and from the
+  first keystroke after a start. The box's own focus and the app's idea of it could drift apart, so a
+  focused-looking box dropped every key. The hint under it now says what the keyboard does there:
+  `i write` while the tree has it, `enter send` while the box does.
 - A delegated agent that works in a worktree of its own shows up as that workspace's tab again. Only root
   agents became tabs, so a fan-out worker's workspace read "No agents in this workspace yet" while the
   desktop showed it running.
