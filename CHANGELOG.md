@@ -66,10 +66,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Copy mode searches: `/` forwards, `?` backwards, `n` and `N` step through the matches and wrap, with
   the query typed on the top row's left where tmux shows its prompt. Every hit of the search keeps a mark
   after you stop typing, so the whole search is on screen and not only the one the cursor landed on.
+- A picture is a file in paseo's attachment directory, the one the harness writes an `Image → file://…`
+  line for, and the pictures the platform says a prompt carried. Nothing else: a path a command printed, a
+  file a tool read and a markdown image are text again, since they held a gap open for a picture that was
+  never coming. A picture read twice is drawn under both entries that name it. Pictures are read four at a
+  time, and one that is refused is asked for again twice before its place goes.
 - `ctrl+g` writes the prompt in `$EDITOR` and brings it back into the message box.
 
 ### Changed
 
+- Pictures in the transcript are cells and nothing else: placeholder cells on kitty with 24-bit colour, half
+  blocks everywhere else. The iTerm2 inline escape is gone from the transcript, along with the code that
+  tried to clear it, because a native image that scrolls away cannot be taken back and the copies landed
+  over the message box. Clicking a thumbnail opens the picture in a popup in lazygit's shape, ninety per cent of
+  the window with the transcript showing at the edges, headed by both the file the picture was
+  read from on the agent's machine and the copy paseo kept, one arrow apart, over the transcript as it stood when it opened: `h` and
+  `l`, the arrows and `n` and `p` step through the pictures in the order the transcript shows them, oldest
+  first, and esc, q, enter, i or a click beside it close it, coming back to the line the transcript was on. Kitty, Ghostty and WezTerm place the
+  picture with the kitty graphics protocol and delete it by id on the way out: in the picture's own line
+  where the terminal keeps a placement in a layer of its own, and after the frame where it keeps the picture
+  in the cells under it, as WezTerm does. Every other terminal gets half blocks. `[images] protocol` picks
+  that escape again.
 - The tab bar runs the whole width above the sidebar and the content. With the sidebar on screen a divider
   row sits under it, closing off the top of both panes, meeting the sidebar's line in a tee and carrying
   each pane's label inline in the rule the way tmux's pane borders do. The pane without the keyboard has
