@@ -2,9 +2,9 @@
 
 # tmux styled paseo-tui
 
-**Fork: a fast, tmux like keyboard-first terminal client for [Paseo](https://github.com/getpaseo/paseo): run and steer your coding agents without leaving the terminal.**
+**Fork:**  a fast, tmux like keyboard-first terminal client for [Paseo](https://github.com/getpaseo/paseo): run and steer your coding agents without leaving the terminal.
 
-<img width="1058" height="565" alt="Bildschirmfoto 2026-12-20 um 11 40 45 PM" src="https://github.com/user-attachments/assets/a1a7e644-7d38-4499-983b-6f2d066c98eb" />
+<img width="1103" height="570" alt="Bildschirmfoto 2026-12-24 um 5 55 58 PM" src="https://github.com/user-attachments/assets/4c0e858e-211b-4beb-96df-da14cc05f238" />
 
 </div>
 
