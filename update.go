@@ -130,13 +130,7 @@ type updateCache struct {
 	Latest  string    `json:"latest"`
 }
 
-func updateCachePath() string {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "paseo-tui", "update-check.json")
-}
+func updateCachePath() string { return join(cacheDir(), "update-check.json") }
 
 // checkForUpdateCmd reports a newer release, if any. The network is asked at most once per
 // checkInterval; failures are silent and retried on the next interval.

@@ -56,8 +56,13 @@ func main() {
 		cfg.Args, cfg.HostLabel = []string{"--home", *home}, *home
 	}
 
-	p := tea.NewProgram(NewModel(cfg), tea.WithAltScreen(), tea.WithMouseCellMotion())
-	_, err = p.Run()
+	model := NewModel(cfg)
+	out := model.session.writer(os.Stdout)
+	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(out))
+	final, err := p.Run()
+	if fm, ok := final.(Model); ok {
+		fm.cleanUpImages(os.Stdout) // anything the last frame did not carry
+	}
 	fmt.Print("\x1b]2;\x07") // clear the title we set, so the terminal or shell shows its own again
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "paseo-tui:", err)

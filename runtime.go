@@ -43,11 +43,11 @@ func unpackBridge() (string, error) {
 		return "", errors.New("no embedded bridge")
 	}
 	sum := sha256.Sum256(embeddedBridge)
-	base, err := os.UserCacheDir()
-	if err != nil {
-		base = os.TempDir()
+	base := cacheDir()
+	if base == "" {
+		base = filepath.Join(os.TempDir(), "paseo-tui")
 	}
-	dir := filepath.Join(base, "paseo-tui", "bridge-"+hex.EncodeToString(sum[:])[:12])
+	dir := filepath.Join(base, "bridge-"+hex.EncodeToString(sum[:])[:12])
 	script := filepath.Join(dir, "dist", "paseo-bridge.mjs")
 	if st, err := os.Stat(script); err == nil && st.Size() == int64(len(embeddedBridge)) {
 		return script, nil

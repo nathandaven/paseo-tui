@@ -26,11 +26,10 @@ type clipboardImageMsg struct {
 }
 
 func pasteDir() string {
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
+	if dir := cacheDir(); dir != "" {
+		return filepath.Join(dir, "pastes")
 	}
-	return filepath.Join(dir, "paseo-tui", "pastes")
+	return filepath.Join(os.TempDir(), "paseo-tui", "pastes")
 }
 
 // readClipboardImage saves an image from the clipboard (Wayland, then X11) to a file.

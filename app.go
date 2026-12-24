@@ -47,6 +47,7 @@ const (
 	ovHistory
 	ovUsage
 	ovPrefs
+	ovImage
 )
 
 // ---------- messages ----------
@@ -107,6 +108,12 @@ type Model struct {
 	selectedID string
 	streamID   string
 	showAll    bool
+	pendingID  string      // an agent just created: open it once the daemon lists it
+	images     *imageStore // pictures in the transcript, and their bytes
+	wantImages []string    // the paths the last frame asked for
+	imgQueue   []string    // pictures waiting for a free read
+	preview    *imagePreview
+	session    *imageSession // what the terminal holds, and what a frame still owes it
 	loaded     bool
 
 	timeline *Timeline
@@ -216,6 +223,7 @@ func newComposer() textarea.Model {
 }
 
 func NewModel(cfg BridgeConfig) Model {
+	moveOldFiles()
 	prefs, err := loadConfig(configPath())
 	prefsErr := ""
 	if err != nil {
@@ -234,8 +242,13 @@ func NewModel(cfg BridgeConfig) Model {
 	sp.Spinner = spinner.MiniDot
 	sp.Style = sYellow
 
+	images := newImageStore()
+	session := newImageSession()
+	images.onForget = session.deleteData
 	render := NewRenderer(dark)
+	render.Images = images
 	render.ShowThk, render.Verbose, render.Hints = prefs.Transcript.Thinking, prefs.Transcript.Verbose, prefs.General.KeyboardHints
+	render.Inline, render.ImgRows = prefs.Images.Inline, prefs.Images.Rows
 	return Model{
 		cfg:        cfg,
 		hostKey:    cfg.HostLabel,
@@ -260,6 +273,8 @@ func NewModel(cfg BridgeConfig) Model {
 		ompChecked: map[string]ompChecked{},
 		wsViews:    map[string]*wsView{},
 		timeline:   NewTimeline(),
+		images:     images,
+		session:    session,
 		render:     render,
 		vp:         viewport.New(80, 20),
 		input:      ta,
@@ -276,6 +291,9 @@ func NewModel(cfg BridgeConfig) Model {
 }
 
 func (m Model) Init() tea.Cmd {
+	imageLogf("start term=%s prog=%s tmux=%v transcript=%v inline=%v rows=%d",
+		os.Getenv("TERM"), os.Getenv("TERM_PROGRAM"), os.Getenv("TMUX") != "",
+		m.transcriptProtocol(), m.prefs.Images.Inline, m.prefs.Images.Rows)
 	// Init has a value receiver, so the bridge is started from Update where state sticks.
 	start := func() tea.Msg { return bridgeRestartMsg{} }
 	cmds := []tea.Cmd{start, m.spin.Tick, configTick()}
@@ -433,11 +451,13 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 			m.timeline.Apply(it)
 		}
 		m.refreshViewport()
+		return m.imagesNow()
 	case "event":
 		if b.AgentID != m.streamID {
 			return nil
 		}
 		m.applyEvent(b)
+		return m.imagesNow()
 	case "subagent_update":
 		m.applySubUpdate(b.Payload)
 	case "project_update":
@@ -607,20 +627,33 @@ func (m *Model) sidebarW() int {
 func (m *Model) reconcile(hadPerm int) tea.Cmd {
 	m.rebuildRows()
 	var cmd tea.Cmd
-	if m.wsViews[m.selWS] == nil {
-		// the selected workspace is gone (or nothing selected yet): follow the cursor,
-		// or the workspace of a freshly created agent
-		if v := m.wsOfAgent(m.selectedID); v != nil {
-			cmd = m.selectWorkspace(v.ws.ID, m.selectedID)
-		} else if r := m.cursorRow(); r != nil && r.kind == rowWorkspace {
-			cmd = m.selectWorkspace(r.key, "")
-		} else if m.selWS != "" {
-			m.selWS = ""
-			cmd = m.selectTab("")
+	// a created agent is listed a snapshot later, and it comes with a workspace
+	// of its own: open it there, wherever the selection was left
+	if id := m.pendingID; id != "" {
+		switch v := m.wsOfAgent(id); {
+		case v != nil:
+			m.pendingID = ""
+			m.revealWorkspace(v)
+			cmd = m.selectWorkspace(v.ws.ID, id)
+		case m.agentByID(id) != nil: // listed, but as no tab of its workspace
+			m.pendingID = ""
 		}
-	} else if m.selectedID == "" || !m.hasTab(m.currentKey()) {
-		m.selSub = nil
-		cmd = m.selectWorkspace(m.selWS, "")
+	}
+	if cmd == nil {
+		if m.wsViews[m.selWS] == nil {
+			// the selected workspace is gone (or nothing selected yet): follow the cursor
+			if v := m.wsOfAgent(m.selectedID); v != nil {
+				cmd = m.selectWorkspace(v.ws.ID, m.selectedID)
+			} else if r := m.cursorRow(); r != nil && r.kind == rowWorkspace {
+				cmd = m.selectWorkspace(r.key, "")
+			} else if m.selWS != "" {
+				m.selWS = ""
+				cmd = m.selectTab("")
+			}
+		} else if m.selectedID == "" || !m.hasTab(m.currentKey()) {
+			m.selSub = nil
+			cmd = m.selectWorkspace(m.selWS, "")
+		}
 	}
 	if hadPerm != m.permHeight() {
 		m.layout()
@@ -721,7 +754,10 @@ func (m *Model) selectTab(agentID string) tea.Cmd {
 }
 
 func (m *Model) selectItem(t tabItem) tea.Cmd {
-	m.cm = nil // the frozen transcript belongs to the tab that was open
+	m.cm = nil                  // the frozen transcript belongs to the tab that was open
+	if t.key() != m.pendingID { // the user picked a tab of their own: no more waiting
+		m.pendingID = ""
+	}
 	from := m.currentKey()
 	if t.termID != "" {
 		m.switchDraft(from, t.key())
@@ -1098,12 +1134,24 @@ func (m Model) permBox(a Agent, w int) string {
 
 func (m *Model) refreshViewport() {
 	atBottom := m.follow || m.vp.AtBottom()
+	if a := m.current(); a != nil { // relative image paths belong to the agent's directory
+		m.render.Cwd = a.Cwd
+	}
+	m.render.Images = m.images // one store, however the model was built
+	if cells := m.transcriptProtocol() == transcriptKittyCells; cells != m.render.Cells {
+		m.render.Cells = cells
+		m.render.Reset() // half blocks or placeholder cells, a different drawing
+		if m.session != nil {
+			m.session.dropAll() // the terminal's copy of the other mode's pictures
+		}
+	}
 	content := m.render.Render(m.timeline)
 	if strings.TrimSpace(content) == "" && m.current() != nil {
 		content = sMuted.Render("\n  No activity yet.")
 	}
 	m.vp.SetContent(content)
 	m.vpLines = strings.Split(content, "\n")
+	m.wantImages = append(m.wantImages, m.visibleImagePaths()...)
 	if !m.sel.dragging {
 		m.sel = selection{}
 	}
@@ -1120,6 +1168,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	nm, ok := next.(Model)
 	if !ok {
 		return next, cmd
+	}
+	if nm.vp.YOffset != m.vp.YOffset { // pictures coming into view, whatever moved
+		nm.wantImages = append(nm.wantImages, nm.visibleImagePaths()...)
+	}
+	if paths := nm.wantImages; len(paths) > 0 {
+		nm.wantImages = nil
+		cmd = tea.Batch(cmd, nm.fetchImages(paths))
 	}
 	want := ""
 	if nm.prefs.Behavior.TerminalTitle {
@@ -1186,6 +1241,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		if m.form != nil {
 			m.form.SetSize(m.width, m.height)
+		}
+		if m.overlay == ovImage && m.preview != nil {
+			return m, m.clearForPicture() // the picture was placed in the cells of the old size
 		}
 		return m, nil
 
@@ -1317,8 +1375,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case newAgentDoneMsg:
+		bg := false
 		if f := m.form; f != nil {
-			f.busy = false
+			f.busy, bg = false, f.background
 			if msg.err != nil {
 				f.err = msg.err.Error()
 				return m, nil
@@ -1329,10 +1388,19 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.overlay, m.form = ovNone, nil
-		m.setStatus("Agent started", false)
-		if msg.agentID != "" {
+		if msg.agentID == "" {
+			m.setStatus("Agent started", false)
+			return m, nil
+		}
+		if bg { // ctrl+s: it runs without taking the keys from the open agent
+			m.setStatus("Agent started in the background", false)
+			return m, nil
+		}
+		if m.wsOfAgent(msg.agentID) != nil {
 			return m, m.selectAgent(msg.agentID)
 		}
+		m.setStatus("Opening the new agent…", false)
+		m.pendingID = msg.agentID // not listed yet: reconcile opens it when it is
 		return m, nil
 
 	case termCreatedMsg:
@@ -1425,6 +1493,18 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case imageBytesMsg:
+		if msg.err != nil {
+			m.images.refuse(msg.path)
+			m.render.Reset() // the place held for it can go
+			m.refreshViewport()
+			return m, m.imagesNow()
+		}
+		m.images.add(msg.path, msg.data)
+		m.render.Reset() // the entry was drawn without its picture
+		m.refreshViewport()
+		return m, m.imagesNow() // and one more read takes the slot this one left
+
 	case clipboardImageMsg:
 		if m.form != nil && !msg.none {
 			m.form.pasting = false
@@ -1471,6 +1551,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+		if m.overlay == ovImage { // the preview is the whole screen, and its picture is its own
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft &&
+				!m.previewRect().holds(msg.X, msg.Y) {
+				return m, m.closePreview()
+			}
+			return m, nil
+		}
 		if m.overlay == ovHelp && tea.MouseEvent(msg).IsWheel() {
 			m.helpScroll += map[bool]int{true: -3, false: 3}[msg.Button == tea.MouseButtonWheelUp]
 			m.helpScroll = min(max(0, m.helpScroll), m.helpMaxScroll())
@@ -1503,6 +1590,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if handled, c := m.clickMain(msg); handled {
 				return m, c
+			}
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				if path, ok := m.imageAt(msg.X, msg.Y); ok {
+					return m, m.openPreviewAt(path) // a thumbnail is a button, not text
+				}
 			}
 			if handled, c := m.handleMouse(msg); handled {
 				return m, c
@@ -1786,6 +1878,8 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		return m, m.usageKey(k)
 	case ovPrefs:
 		return m, m.prefsKey(k)
+	case ovImage:
+		return m, m.previewKey(k)
 	case ovSubs:
 		done, pick := m.subList.Update(k)
 		if done {
@@ -1851,12 +1945,6 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 	// the main view (they need the prefix like every other action there);
 	// alt+↑/↓ (alt+k/j) scroll the details panel
 	switch ks := k.String(); ks {
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
-		// the prefix reaches the tabs from a message box or a shell too
-		if tabs := m.tabs(); int(ks[0]-'1') < len(tabs) {
-			return m, m.selectItem(tabs[ks[0]-'1'])
-		}
-		return m, nil
 	case "ctrl+o":
 		return m.swapFocus()
 	case "alt+up", "alt+k":
@@ -1895,6 +1983,15 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 
 	if text && m.focus == focusInput {
 		return m.composerKey(k)
+	}
+
+	// 1..9 reach the tabs from the prefix or from the list. A message box keeps its
+	// digits, since a number is a number.
+	if ks := k.String(); len(ks) == 1 && ks[0] >= '1' && ks[0] <= '9' {
+		if tabs := m.tabs(); int(ks[0]-'1') < len(tabs) {
+			return m, m.selectItem(tabs[ks[0]-'1'])
+		}
+		return m, nil
 	}
 
 	a := m.current()
@@ -2019,6 +2116,14 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		if v := m.wsViews[m.selWS]; v != nil {
 			m.revealWorkspace(v)
 		}
+	case "E":
+		m.state.ShowEmpty = !m.state.ShowEmpty
+		saveState(m.hostKey, m.state)
+		m.rebuildRows()
+		m.setStatus(map[bool]string{true: "Showing projects with nothing under them", false: "Hiding projects with nothing under them"}[m.state.ShowEmpty], false)
+		if v := m.wsViews[m.selWS]; v != nil {
+			m.revealWorkspace(v)
+		}
 	case "<", ">", ",", ".":
 		if !m.resizeKey(k.String()) {
 			m.setStatus("Nothing to resize here", true)
@@ -2068,6 +2173,8 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		return m.openHistory()
 	case "U":
 		return m.openUsage()
+	case "I":
+		return m.openPreview()
 	case "c":
 		return m.openPrefs()
 	case "e":
@@ -2648,6 +2755,9 @@ func (m Model) quit(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) shutdown() {
+	if m.session != nil {
+		m.session.close() // the last frame carries the deletions, and no new picture
+	}
 	if m.br != nil {
 		m.br.Close()
 	}
@@ -2809,33 +2919,17 @@ func (m Model) View() string {
 	if m.width == 0 {
 		return ""
 	}
-	bodyH := m.bodyH()
-
-	// the tab bar runs the whole width, above the sidebar and the content, and the
-	// divider row under it is the sidebar's top edge: with no sidebar there is
-	// nothing to close off, so the row goes
-	head := m.viewHeadRow(m.width, bodyH)
-	if m.showDivider() {
-		head = lipgloss.JoinVertical(lipgloss.Left, head, m.viewRuleRow(m.width))
+	if m.overlay == ovImage && m.preview != nil {
+		// the preview floats over the transcript as it stood when it opened, so its
+		// frame has to be built from that snapshot rather than from the live one, and
+		// the transcript's own pictures go out with the frame that replaces them
+		view := m.previewView()
+		if m.session == nil {
+			return view
+		}
+		return m.session.frame(m.images, transcriptBlocks, view)
 	}
-
-	main := m.viewMain(bodyH)
-	if m.detailsW() > 0 {
-		sep := lipgloss.NewStyle().Foreground(m.dividerColor(dragDetails)).Render(strings.Repeat("│\n", bodyH-1) + "│")
-		main = lipgloss.JoinHorizontal(lipgloss.Top, main, sep, m.viewDetails(bodyH))
-	}
-	body := main
-	if !m.state.HideSidebar {
-		side := m.viewSidebar(bodyH)
-		sep := lipgloss.NewStyle().Foreground(m.dividerColor(dragSidebar)).Render(strings.Repeat("│\n", bodyH-1) + "│")
-		body = lipgloss.JoinHorizontal(lipgloss.Top, side, sep, main)
-	}
-	screen := lipgloss.JoinVertical(lipgloss.Left, head, body)
-	if note := m.footerNotice(); note != "" {
-		// messages sit on the bottom row, over the message box's rule
-		note = truncate(note+" ", max(10, m.mainW()-4))
-		screen = floatOver(screen, note, m.sidebarW()+2, m.height-1)
-	}
+	screen := m.transcriptScreen()
 
 	switch m.overlay {
 	case ovHelp:
@@ -2869,6 +2963,40 @@ func (m Model) View() string {
 		return m.centerOver(screen, m.historyView())
 	case ovPrefs:
 		return m.centerOver(screen, m.prefsView())
+	}
+	return m.session.frame(m.images, m.transcriptProtocol(), screen)
+}
+
+// transcriptScreen is the whole screen as text: tab bar, sidebar, transcript and the
+// notices that float over them, before any picture of its own is placed. The preview
+// keeps a copy of it to draw around its popup.
+func (m Model) transcriptScreen() string {
+	bodyH := m.bodyH()
+
+	// the tab bar runs the whole width, above the sidebar and the content, and the
+	// divider row under it is the sidebar's top edge: with no sidebar there is
+	// nothing to close off, so the row goes
+	head := m.viewHeadRow(m.width, bodyH)
+	if m.showDivider() {
+		head = lipgloss.JoinVertical(lipgloss.Left, head, m.viewRuleRow(m.width))
+	}
+
+	main := m.viewMain(bodyH)
+	if m.detailsW() > 0 {
+		sep := lipgloss.NewStyle().Foreground(m.dividerColor(dragDetails)).Render(strings.Repeat("│\n", bodyH-1) + "│")
+		main = lipgloss.JoinHorizontal(lipgloss.Top, main, sep, m.viewDetails(bodyH))
+	}
+	body := main
+	if !m.state.HideSidebar {
+		side := m.viewSidebar(bodyH)
+		sep := lipgloss.NewStyle().Foreground(m.dividerColor(dragSidebar)).Render(strings.Repeat("│\n", bodyH-1) + "│")
+		body = lipgloss.JoinHorizontal(lipgloss.Top, side, sep, main)
+	}
+	screen := lipgloss.JoinVertical(lipgloss.Left, head, body)
+	if note := m.footerNotice(); note != "" {
+		// messages sit on the bottom row, over the message box's rule
+		note = truncate(note+" ", max(10, m.mainW()-4))
+		screen = floatOver(screen, note, m.sidebarW()+2, m.height-1)
 	}
 	return screen
 }

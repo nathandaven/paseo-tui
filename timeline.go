@@ -25,9 +25,16 @@ type rawItem struct {
 	Error     json.RawMessage `json:"error"`
 	Detail    json.RawMessage `json:"detail"`
 	Items     []TodoItem      `json:"items"`
+	Images    []uploadedImage `json:"images"`
 	Trigger   string          `json:"trigger"`
 	Kind      string          `json:"kind"`
 	PluginID  string          `json:"pluginId"`
+}
+
+// uploadedImage is a picture a prompt carried, stored by the daemon.
+type uploadedImage struct {
+	Path     string `json:"path"`
+	FileName string `json:"fileName"`
 }
 
 type TodoItem struct {
@@ -66,8 +73,9 @@ type Entry struct {
 	Kind      string // user, assistant, reasoning, tool, todo, error, notice, compaction
 	Text      string
 	MessageID string
-	Forked    bool   // a user prompt that carried a fork's chat history (shown collapsed)
-	ForkedOf  string // the agent the history came from
+	Forked    bool     // a user prompt that carried a fork's chat history (shown collapsed)
+	ForkedOf  string   // the agent the history came from
+	Images    []string // pictures a prompt carried, by path
 	Level     string
 	Tool      *ToolEntry
 	Todos     []TodoItem
@@ -128,6 +136,9 @@ func (t *Timeline) Apply(raw json.RawMessage) {
 	switch it.Type {
 	case "user_message":
 		e := &Entry{Kind: "user", Text: it.Text, MessageID: it.MessageID}
+		for _, img := range it.Images {
+			e.Images = append(e.Images, img.Path)
+		}
 		if prompt, from, ok := splitForkHistory(it.Text); ok {
 			e.Text, e.Forked, e.ForkedOf = prompt, true, from
 		}
@@ -215,6 +226,13 @@ func mergeDetail(dst *ToolDetail, src ToolDetail) {
 
 type Renderer struct {
 	width    int
+	Cwd      string        // the open agent's directory, which relative image paths resolve against
+	Images   *imageStore   // the bytes behind the pictures the transcript names
+	Spans    []Span        // where each entry sits in the rendered content
+	Regions  []imageRegion // where each thumbnail sits in the rendered content
+	Inline   bool          // draw local images as blocks under the lines that name them
+	Cells    bool          // the terminal ties a picture to placeholder cells, so the picture is the text
+	ImgRows  int           // the lines a picture may take
 	md       *glamour.TermRenderer
 	mdFit    []*glamour.TermRenderer // wrap to the width, widest first: tables get their cells wrapped to fit
 	style    gansi.StyleConfig
@@ -224,11 +242,13 @@ type Renderer struct {
 	Verbose  bool
 	Hints    bool // keyboard hints, e.g. "t to show"
 	darkMode bool
+	sources  []string // the files tools named, waiting for the line that shows the picture
 }
 
 type cached struct {
 	rev, width int
 	thk, verb  bool
+	cwd        string
 	out        string
 }
 
@@ -297,33 +317,61 @@ func (r *Renderer) renderFit(txt string) (string, bool) {
 	return "", false
 }
 
-func (r *Renderer) Reset() { r.cache = map[*Entry]cached{} }
+func (r *Renderer) Reset() {
+	r.cache = map[*Entry]cached{}
+}
+
+// Span is the lines one entry took in the rendered content, which is how the frame
+// knows which pictures are near enough to ask for.
+type Span struct {
+	Entry      *Entry
+	Start, End int // 0-based, End exclusive
+}
 
 func (r *Renderer) Render(t *Timeline) string {
 	var b strings.Builder
+	r.Spans = r.Spans[:0]
+	r.Regions = r.Regions[:0]
+	r.sources = r.sources[:0]
+	line := 0
 	for i, e := range t.Entries {
-		s := r.entry(e)
-		if s == "" {
+		regions := len(r.Regions)
+		out := r.entry(e)
+		r.trackOrigins(e) // the file a picture came from, for the ones named by a line of their own
+		if out == "" {
 			continue
 		}
-		if i > 0 && b.Len() > 0 {
-			// tools stack tightly; everything else gets breathing room
-			if !(e.Kind == "tool" && t.Entries[i-1].Kind == "tool") {
-				b.WriteString("\n")
-			}
+		gap := 0
+		// tools stack tightly; everything else gets breathing room
+		if i > 0 && b.Len() > 0 && !(e.Kind == "tool" && t.Entries[i-1].Kind == "tool") {
+			b.WriteString("\n")
+			gap = 1
 		}
-		b.WriteString(s)
+		b.WriteString(out)
 		b.WriteString("\n")
+		start := line + gap
+		line = start + strings.Count(out, "\n") + 1
+		r.Spans = append(r.Spans, Span{Entry: e, Start: start, End: line})
+		for j := regions; j < len(r.Regions); j++ { // the entry's own lines become the content's
+			r.Regions[j].Start += start
+			r.Regions[j].End += start
+		}
 	}
 	return b.String()
 }
 
 func (r *Renderer) entry(e *Entry) string {
-	if c, ok := r.cache[e]; ok && c.rev == e.rev && c.width == r.width && c.thk == r.ShowThk && c.verb == r.Verbose {
-		return c.out
+	// an entry with pictures is drawn every frame: what it holds depends on the bytes the
+	// store has, which are not part of what a cached entry is keyed on
+	if !r.blocksEvery(e) {
+		if c, ok := r.cache[e]; ok && c.rev == e.rev && c.width == r.width && c.thk == r.ShowThk &&
+			c.verb == r.Verbose && c.cwd == r.Cwd {
+			return c.out
+		}
 	}
-	out := r.renderEntry(e)
-	r.cache[e] = cached{rev: e.rev, width: r.width, thk: r.ShowThk, verb: r.Verbose, out: out}
+	head := r.renderEntry(e)
+	out := head + r.blocks(e, strings.Count(head, "\n"))
+	r.cache[e] = cached{rev: e.rev, width: r.width, thk: r.ShowThk, verb: r.Verbose, cwd: r.Cwd, out: out}
 	return out
 }
 

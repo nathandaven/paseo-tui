@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +23,7 @@ func normalModel() Model {
 		subTabs:  map[string][]tabItem{},
 		panes:    map[paneID]*daemonTerm{},
 		prefs:    defaultConfig(),
+		session:  newImageSession(),
 		state:    &uiState{Collapsed: map[string]bool{}},
 		wsViews:  map[string]*wsView{},
 		width:    120,
@@ -280,9 +279,7 @@ func TestSessionKeyAndStopKey(t *testing.T) {
 // A state that never recorded a sidebar choice starts full-screen; one that did
 // keeps what the user picked.
 func TestSidebarStartsHidden(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	isolatedHome(t)
 
 	if s := loadState("host"); !s.HideSidebar {
 		t.Fatal("a new state should hide the sidebar")
@@ -302,9 +299,7 @@ func TestSidebarStartsHidden(t *testing.T) {
 
 // The toggle records that the choice was made, so the next start keeps it.
 func TestSidebarToggleIsRemembered(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	isolatedHome(t)
 
 	m := normalModel()
 	m.state.HideSidebar = true
@@ -318,7 +313,6 @@ func TestSidebarToggleIsRemembered(t *testing.T) {
 	if got := loadState(m.hostKey); got.HideSidebar {
 		t.Fatal("the toggle was not saved")
 	}
-	_ = os.RemoveAll(dir)
 }
 
 // An unarmed esc clears a text selection. While the prefix is armed it only puts

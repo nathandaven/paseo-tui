@@ -76,6 +76,7 @@ type NewAgentForm struct {
 	attachments []string
 	fork        *forkSource // set when forking another agent (f)
 	pasting     bool
+	background  bool // ctrl+s: start it without leaving the agent that has the keys
 	width       int
 	height      int
 	err         string
@@ -383,6 +384,7 @@ func (f *NewAgentForm) Update(k tea.KeyMsg) (bool, bool, string, tea.Cmd) {
 	case "shift+tab":
 		return false, false, "", f.moveFocus(-1)
 	case "ctrl+s":
+		f.background = true
 		return f.trySubmit()
 	}
 
@@ -410,6 +412,7 @@ func (f *NewAgentForm) Update(k tea.KeyMsg) (bool, bool, string, tea.Cmd) {
 	}
 	switch k.String() {
 	case "enter":
+		f.background = false
 		return f.trySubmit()
 	case "ctrl+v":
 		if !f.pasting {
@@ -619,7 +622,7 @@ func (f *NewAgentForm) View(m Model) string {
 	if f.err != "" {
 		lines = append(lines, sRed.Render(" "+f.err))
 	}
-	help := "enter start · alt+enter newline · ctrl+v image · ↑/tab pickers · esc cancel"
+	help := "enter start · ctrl+s in the background · alt+enter newline · esc cancel"
 	switch {
 	case f.picking:
 		help = "type to filter · ↑↓ move · enter choose · esc close list"

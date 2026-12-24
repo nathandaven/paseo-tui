@@ -15,7 +15,7 @@ console.debug = toStderr;
 
 import { createInterface } from "node:readline";
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { dirname, extname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connectToDaemon } from "paseo-cli/utils/client.js";
 import { selectDaemonTarget, describeDaemonTarget } from "paseo-cli/utils/daemon-target.js";
@@ -428,6 +428,27 @@ async function handle(req: Json): Promise<unknown> {
       });
     case "subagents":
       return need().listProviderSubagents(agentId);
+    case "readImage": {
+      // a picture the transcript points at: the local file first, then the
+      // daemon's machine, where attachments live when the agent runs elsewhere
+      const path = String(req.path);
+      const mime = MIME[extname(path).toLowerCase()] ?? "image/png";
+      try {
+        return { data: (await readFile(path)).toString("base64"), mimeType: mime };
+      } catch {
+        // not this machine's file
+      }
+      // the daemon only reads inside the directory it is given, and an attachment
+      // sits in the daemon's own home rather than in the agent's workspace
+      const cwd = path.startsWith("/") ? dirname(path) : String(req.cwd || ".");
+      const r = (await need().readFile(cwd, path, undefined, 24 << 20, 20_000)) as unknown as {
+        kind?: string;
+        bytes?: Uint8Array;
+        mime?: string;
+      };
+      if (r.kind !== "image" || !r.bytes?.length) throw new Error("the daemon has no image bytes");
+      return { data: Buffer.from(r.bytes).toString("base64"), mimeType: r.mime ?? mime };
+    }
     case "termCreate": {
       const r = (await need().createTerminal(req.cwd as string, req.name as string, undefined, {
         ...(req.workspaceId ? { workspaceId: req.workspaceId as string } : {}),

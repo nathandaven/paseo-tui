@@ -21,16 +21,7 @@ type promptHistory struct {
 	draft string
 }
 
-func historyPath() string {
-	dir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	if x := os.Getenv("XDG_STATE_HOME"); x != "" {
-		return filepath.Join(x, "paseo-tui", "history.json")
-	}
-	return filepath.Join(dir, ".local", "state", "paseo-tui", "history.json")
-}
+func historyPath() string { return join(stateDir(), "history.json") }
 
 func loadHistory() *promptHistory {
 	h := &promptHistory{idx: -1}

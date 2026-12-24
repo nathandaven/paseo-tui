@@ -41,6 +41,14 @@ type Config struct {
 	Sidebar struct {
 		Numbers bool `toml:"numbers"`
 	} `toml:"sidebar"`
+	Images struct {
+		Inline   bool   `toml:"inline"`
+		Rows     int    `toml:"rows"`
+		Protocol string `toml:"protocol"`
+		// COMPAT: 0.9 read placement (settle or track) for the transcript pictures. A
+		// picture that the cells own needs no placement, so it is read and ignored.
+		Placement string `toml:"placement"`
+	} `toml:"images"`
 	Transcript struct {
 		Thinking   bool `toml:"thinking"`
 		Verbose    bool `toml:"verbose"`
@@ -72,6 +80,7 @@ func defaultConfig() *Config {
 	c.Header.Show, c.Header.Branch, c.Header.PullRequest, c.Header.Diff = true, true, true, true
 	c.Tabs.Model = true
 	c.Sidebar.Numbers = true
+	c.Images.Inline, c.Images.Rows, c.Images.Protocol, c.Images.Placement = true, 16, "auto", "settle"
 	c.Transcript.WheelLines, c.Transcript.WheelMax, c.Transcript.KeyLines = 2, 8, 3
 	c.General.KeyboardHints = true
 	c.Behavior.ConfirmQuit, c.Behavior.TerminalTitle, c.Behavior.UpdateCheck = true, true, true
@@ -104,7 +113,7 @@ type setting struct {
 
 var sectionTitles = map[string]string{
 	"general": "General", "startup": "Startup", "new_agents": "New agents", "header": "Header", "tabs": "Tabs",
-	"sidebar": "Sidebar", "transcript": "Transcript", "behavior": "Behavior", "tools": "Tools",
+	"sidebar": "Sidebar", "images": "Images", "transcript": "Transcript", "behavior": "Behavior", "tools": "Tools",
 	"theme": "Theme",
 }
 
@@ -133,6 +142,13 @@ func (c *Config) settings() []setting {
 			help: "The focused agent's model and thinking level at the right end of the tab bar."},
 		{section: "sidebar", key: "numbers", label: "Number the workspaces", kind: setBool, b: &c.Sidebar.Numbers,
 			help: "Number workspaces under their heading (1. main), in the sidebar and the header."},
+		{section: "images", key: "inline", label: "Draw images in the transcript", kind: setBool, b: &c.Images.Inline,
+			help: "Draw a local image under the line that names it, so a screenshot the agent saved is there to see. Kitty with 24-bit colour gets placeholder cells, so the picture scrolls with the text; every other terminal gets half blocks in its own colours. Click one to open it full screen. The path stays either way, and a terminal without 24-bit colour keeps just the path."},
+		{section: "images", key: "rows", label: "Lines per image", kind: setInt, i: &c.Images.Rows, min: 4, max: 48, hidden: !c.Images.Inline,
+			help: "The most lines one image takes. Bigger shows more, and takes more of the transcript."},
+		{section: "images", key: "protocol", label: "Viewer protocol", kind: setChoice, s: &c.Images.Protocol,
+			choices: [][2]string{{"auto", "read from the terminal"}, {"kitty", "kitty graphics"}, {"iterm", "iTerm2 inline images"}, {"off", "half blocks only"}},
+			help:    "How the preview draws a picture. auto asks the environment: kitty, Ghostty and WezTerm place it with the kitty graphics protocol, which can delete it again by id. auto places it in the picture's own line on kitty and after the frame on WezTerm, which keeps a picture in the cells under it. Under tmux, a placement needs `set -g allow-passthrough on` and lands where the outer terminal puts it. The iTerm2 escape is refused. The transcript never follows this setting: it draws placeholder cells on kitty 0.28 or newer with 24-bit colour and half blocks anywhere else. off leaves the preview in half blocks."},
 		{section: "transcript", key: "thinking", label: "Show thinking", kind: setBool, b: &c.Transcript.Thinking,
 			help: "Show the agents' thinking. t switches it for now."},
 		{section: "transcript", key: "verbose", label: "Verbose tool output", kind: setBool, b: &c.Transcript.Verbose,
@@ -178,12 +194,43 @@ func (s setting) value() string {
 
 // ---------- the file ----------
 
-func configPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
+func configPath() string { return join(configDir(), "config.toml") }
+
+// moveOldFiles brings the files of older builds into the XDG directories: settings
+// and state written where macOS suggests, and state a build kept next to the
+// settings.
+func moveOldFiles() {
+	var pairs [][2]string
+	if platform, err := os.UserConfigDir(); err == nil {
+		old := filepath.Join(platform, "paseo-tui")
+		pairs = append(pairs,
+			[2]string{filepath.Join(old, "config.toml"), configPath()},
+			[2]string{filepath.Join(old, "state.json"), statePath()},
+			[2]string{filepath.Join(old, "history.json"), join(stateDir(), "history.json")},
+		)
 	}
-	return filepath.Join(dir, "paseo-tui", "config.toml")
+	pairs = append(pairs, [2]string{filepath.Join(configDir(), "state.json"), statePath()})
+	for _, p := range pairs {
+		moveFile(p[0], p[1])
+	}
+}
+
+// moveFile puts a file where it now belongs, unless that is already taken.
+func moveFile(old, dst string) {
+	if old == "" || dst == "" || old == dst {
+		return
+	}
+	if _, err := os.Stat(dst); err == nil {
+		return
+	}
+	b, err := os.ReadFile(old)
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(dst), 0o755) != nil || os.WriteFile(dst, b, 0o644) != nil {
+		return
+	}
+	_ = os.Remove(old)
 }
 
 // fileStamp tells whether the file changed since it was last read or written.
@@ -356,6 +403,10 @@ func (m *Model) setConfig(c *Config) {
 	if m.render.Hints != c.General.KeyboardHints {
 		m.render.Hints = c.General.KeyboardHints
 		m.render.Reset() // cached "thinking… (N chars, t to show)" lines
+	}
+	if m.render.Inline != c.Images.Inline || m.render.ImgRows != c.Images.Rows {
+		m.render.Inline, m.render.ImgRows = c.Images.Inline, c.Images.Rows
+		m.render.Reset() // cached entries carry the blocks drawn at the old size
 	}
 	m.rebuildRows()
 	m.layout()

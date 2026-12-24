@@ -18,6 +18,7 @@ type copyMode struct {
 	lines   []string // the snapshot: rendered lines, ANSI and all
 	rs      [][]rune // the same lines, stripped, for motions and extraction
 	cols    [][]int  // display column each rune starts at
+	img     [][]bool // the display columns held by placeholder cells
 	widths  []int    // display width of each line
 	cur     textPos
 	anchor  textPos
@@ -51,8 +52,10 @@ func (cm *copyMode) measure() {
 	cm.rs = make([][]rune, len(cm.lines))
 	cm.cols = make([][]int, len(cm.lines))
 	cm.widths = make([]int, len(cm.lines))
+	cm.img = make([][]bool, len(cm.lines))
 	for i, line := range cm.lines {
-		rs := []rune(ansi.Strip(line))
+		cm.img[i] = imageCells(line)
+		rs := []rune(plainText(line))
 		cols := make([]int, len(rs))
 		w := 0
 		for j, r := range rs {
@@ -83,7 +86,7 @@ func (cm *copyMode) text() string {
 		if i == b.line {
 			to = min(cm.cellEnd(i, b.col), to)
 		}
-		out = append(out, strings.TrimRight(ansi.Strip(ansi.Cut(cm.lines[i], from, to)), " "))
+		out = append(out, strings.TrimRight(ansi.Cut(plainText(cm.lines[i]), from, to), " "))
 	}
 	return strings.Join(out, "\n")
 }
@@ -478,6 +481,9 @@ func (cm *copyMode) paintLine(i int, line string) string {
 	cells := make([]string, w)
 	put := func(from, to int, style string) {
 		for c := max(0, from); c < min(to, w); c++ {
+			if c < len(cm.img[i]) && cm.img[i][c] {
+				continue // a placeholder cell keeps its colour, and its picture
+			}
 			cells[c] = style
 		}
 	}
@@ -541,7 +547,25 @@ func (cm *copyMode) paintLine(i int, line string) string {
 		at, j = end, k
 	}
 	out.WriteString(ansi.TruncateLeft(line, at, ""))
-	return out.String()
+	return keepPicture(out.String(), line)
+}
+
+// keepPicture puts the picture's mark back where it pointed. Painting rebuilds a line
+// from the stripped text, and cutting by display column can drop a zero-width escape,
+// which shows a picture in the transcript and nothing in copy mode. Whichever segment
+// kept the mark is trying to place that picture anyway, so it is spliced at the column
+// the mark had and nowhere else.
+func keepPicture(painted, line string) string {
+	loc := imageMarkPattern.FindStringIndex(line)
+	if loc == nil {
+		return painted
+	}
+	mark := line[loc[0]:loc[1]]
+	col := ansi.StringWidth(plainText(line[:loc[0]]))
+	// a segment boundary may have kept the mark already, at the column the text put it.
+	// One mark places a picture, two place two.
+	painted = imageMarkPattern.ReplaceAllString(painted, "")
+	return ansi.Truncate(painted, col, "") + mark + ansi.TruncateLeft(painted, col, "")
 }
 
 // hits finds every occurrence of the last search on a line, in display columns.

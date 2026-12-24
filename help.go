@@ -32,8 +32,10 @@ var helpSections = []helpSection{
 		{"space · enter", "fold / unfold the project under the cursor"},
 		{"z", "collapse all other projects"},
 		{"o", "group the sidebar by status / by project (status is the default)"},
+		{"E", "show / hide projects with nothing under them (hidden by default)"},
 		{"H", "history: all agents, archived ones too; enter restores"},
 		{"U", "plan usage: limits and credits per account; r refreshes"},
+		{"I", "the newest picture in this transcript, in a popup; click one, or h / l to step"},
 	}},
 	{"Tabs · ctrl+a", [][2]string{
 		{"tab", "next agent tab (shift+tab back)"},
@@ -72,6 +74,7 @@ var helpSections = []helpSection{
 	{"Agents · ctrl+a", [][2]string{
 		{"n", "new agent in this workspace"},
 		{"N", "new workspace: project, worktree, branch, model"},
+		{"ctrl+s", "in the New form: start it behind you, without jumping to it"},
 		{"f", "fork into a new tab, with the chat history"},
 		{"r", "rename the agent (its tab)"},
 		{"m", "settings: model, thinking, mode, Fast"},

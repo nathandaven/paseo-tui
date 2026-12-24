@@ -113,12 +113,14 @@ var (
 	cBlue                   lipgloss.Color
 	cBorder                 lipgloss.Color
 	cSelBg                  lipgloss.Color
+	cPage                   lipgloss.Color
 	cOnAccent               lipgloss.Color
 	cDiffAddBg              lipgloss.Color
 	cDiffDelBg              lipgloss.Color
 	sMuted, sAccent         lipgloss.Style
 	sGreen, sYellow, sRed   lipgloss.Style
 	sBlue, sBold, sItalic   lipgloss.Style
+	sBorder                 lipgloss.Style
 	sUserBar, sTab, sTabSel lipgloss.Style
 	// sFaint is a label for the pane that does not have the keyboard: the grey of
 	// sMuted taken down a stop, so the focused pane reads first
@@ -140,6 +142,7 @@ func applyTheme(dark bool) {
 	cBlue = lipgloss.Color(t.blue)
 	cBorder = lipgloss.Color(t.border)
 	cSelBg = lipgloss.Color(t.selBg)
+	cPage = lipgloss.Color(t.page)
 	cOnAccent = lipgloss.Color(t.onAccent)
 	cDiffAddBg = lipgloss.Color(t.addBg)
 	cDiffDelBg = lipgloss.Color(t.delBg)
@@ -153,6 +156,7 @@ func applyTheme(dark bool) {
 	sBlue = lipgloss.NewStyle().Foreground(cBlue)
 	sBold = lipgloss.NewStyle().Bold(true)
 	sItalic = lipgloss.NewStyle().Foreground(cMuted).Italic(true)
+	sBorder = lipgloss.NewStyle().Foreground(cBorder)
 	sUserBar = lipgloss.NewStyle().Border(lipgloss.ThickBorder(), false, false, false, true).BorderForeground(cAccent).PaddingLeft(1)
 	sTabSel = lipgloss.NewStyle().Background(cAccent).Foreground(cOnAccent).Bold(true).Padding(0, 1)
 	sTabNow = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)

@@ -92,6 +92,9 @@ func (m *Model) rebuildRows() {
 			}
 		}
 		for _, p := range m.projects {
+			if len(p.workspaces) == 0 && !m.state.ShowEmpty {
+				continue // a project with nothing under it is spent space until E asks for it
+			}
 			m.rows = append(m.rows, row{kind: rowProject, key: p.id, label: p.name, project: p})
 			for i, v := range p.workspaces {
 				v.num = i + 1
@@ -390,7 +393,8 @@ type uiState struct {
 	SidebarSet     bool            `json:"sidebarSet,omitempty"`     // the choice in HideSidebar is the user's, not the default
 	SidebarDefault bool            `json:"sidebarDefault,omitempty"` // set once the sidebar starts hidden by default
 	GroupByStatus  bool            `json:"groupByStatus"`
-	GroupSet       bool            `json:"groupSet,omitempty"` // the grouping is the user's choice, not the default
+	GroupSet       bool            `json:"groupSet,omitempty"`  // the grouping is the user's choice, not the default
+	ShowEmpty      bool            `json:"showEmpty,omitempty"` // projects with no workspaces, hidden until E
 	ShowDetails    bool            `json:"showDetails"`
 	SidebarWidth   int             `json:"sidebarWidth,omitempty"`
 	DetailsWidth   int             `json:"detailsWidth,omitempty"`
@@ -403,13 +407,7 @@ type uiState struct {
 
 type stateFile map[string]*uiState // keyed by host label
 
-func statePath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "paseo-tui", "state.json")
-}
+func statePath() string { return join(stateDir(), "state.json") }
 
 // loadState reads what the UI remembered for a host. A state that never recorded
 // a sidebar choice gets the full-screen default: the pane gets the whole window.

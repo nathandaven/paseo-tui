@@ -99,7 +99,7 @@ func (m *Model) selectedText() string {
 	a, b := m.sel.ordered()
 	var out []string
 	for i := a.line; i <= b.line && i < len(m.vpLines); i++ {
-		plain := ansi.Strip(m.vpLines[i])
+		plain := plainText(m.vpLines[i])
 		from, to := 0, ansi.StringWidth(plain)
 		if i == a.line {
 			from = min(a.col, to)
@@ -116,7 +116,10 @@ func (m *Model) selectedText() string {
 	return strings.Join(out, "\n")
 }
 
-// viewportView renders the transcript, with the selection highlighted.
+// viewportView renders the transcript, with the selection highlighted. A line that
+// holds placeholder cells is left as it is: reverse video rewrites the foreground
+// colour the image id lives in, and losing the selection mark on those rows is
+// better than showing another picture.
 func (m Model) viewportView() string {
 	if m.cm != nil {
 		return m.cm.view(m.vp.Width, m.vp.Height)
@@ -142,7 +145,7 @@ func (m Model) viewportView() string {
 			if i == b.line {
 				to = min(b.col+1, w)
 			}
-			if from < to {
+			if from < to && len(imageCells(line)) == 0 {
 				line = ansi.Truncate(line, from, "") + "\x1b[0m" +
 					hl.Render(ansi.Strip(ansi.Cut(line, from, to))) +
 					ansi.TruncateLeft(line, to, "")
