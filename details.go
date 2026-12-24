@@ -113,6 +113,14 @@ func (m Model) viewDetailsLines() []string {
 		}
 	}
 
+	// plugins: their composer bubbles, with the text their popover would show
+	if ps := m.pillsOf(a.ID); len(ps) > 0 {
+		section("Plugins")
+		for _, p := range ps[:min(4, len(ps))] {
+			b = append(b, p.Label+sMuted.Render("  "+truncate(p.Title, inner-2)))
+		}
+	}
+
 	// permission
 	if perms := m.perms[a.ID]; len(perms) > 0 {
 		section("Needs permission")

@@ -373,8 +373,10 @@ func TestCopyModeWordMotions(t *testing.T) {
 	}
 }
 
-// page and screen motions move the cursor and the window together: ctrl+u/d by
-// half a screen, ctrl+b/f and pgup/pgdown by a whole one, H/M/L on screen rows.
+// page motions scroll the window by half a screen or a whole one, and the cursor
+// keeps its line in the text: a page that goes down over it pushes it up to the top
+// row, and the page back leaves it on the line it was pushed to. H/M/L and zz move
+// the cursor or the window themselves, and still do exactly that.
 func TestCopyModePageAndScreenMotions(t *testing.T) {
 	lines := make([]string, 100)
 	for i := range lines {
@@ -385,32 +387,32 @@ func TestCopyModePageAndScreenMotions(t *testing.T) {
 	h := cm.h
 
 	m = pressAll(m, "ctrl+d")
-	if cm.cur.line != h/2 {
-		t.Fatalf("ctrl+d moved to line %d, want %d", cm.cur.line, h/2)
+	if cm.off != h/2 || cm.cur.line-cm.off != 0 {
+		t.Fatalf("ctrl+d left offset %d and cursor %d, want the cursor on the top row", cm.off, cm.cur.line)
 	}
 	m = pressAll(m, "ctrl+u")
-	if cm.cur.line != 0 || cm.off != 0 {
-		t.Fatalf("ctrl+u left cursor %d offset %d", cm.cur.line, cm.off)
+	if cm.off != 0 || cm.cur.line != h/2 {
+		t.Fatalf("ctrl+u left cursor %d offset %d, want %d and 0", cm.cur.line, cm.off, h/2)
 	}
 
 	m = pressAll(m, "ctrl+f")
-	if cm.cur.line != h-1 || cm.off == 0 {
+	if cm.off == 0 || cm.cur.line-cm.off != 0 {
 		t.Fatalf("ctrl+f left cursor %d offset %d", cm.cur.line, cm.off)
 	}
 	m = pressAll(m, "ctrl+b")
-	if cm.cur.line != 0 {
-		t.Fatalf("ctrl+b left cursor %d", cm.cur.line)
+	if cm.off != 0 || cm.cur.line != h-1 {
+		t.Fatalf("ctrl+b left cursor %d offset %d", cm.cur.line, cm.off)
 	}
 
 	m = inCopy(tmuxModel(100, 30), lines...)
 	cm = m.cm
 	m = pressAll(m, "pgdown")
-	if cm.cur.line != cm.h-1 {
-		t.Fatalf("pgdown left cursor %d", cm.cur.line)
+	if cm.off != cm.h-1 || cm.cur.line-cm.off != 0 {
+		t.Fatalf("pgdown left cursor %d offset %d", cm.cur.line, cm.off)
 	}
 	m = pressAll(m, "pgup")
-	if cm.cur.line != 0 {
-		t.Fatalf("pgup left cursor %d", cm.cur.line)
+	if cm.off != 0 || cm.cur.line != cm.h-1 {
+		t.Fatalf("pgup left cursor %d offset %d", cm.cur.line, cm.off)
 	}
 
 	m = pressAll(m, "G")
@@ -959,11 +961,202 @@ func TestCopySearchMarksEveryMatch(t *testing.T) {
 	}
 }
 
+// A blank line has no cell of its own, and the cursor still gets one: without it the
+// block went out on every blank row between the turns, which is where the bottom row
+// sits while the transcript is read back, so it blinked as the snapshot scrolled.
+func TestTheCursorKeepsACellOnABlankLine(t *testing.T) {
+	m := inCopy(tmuxModel(120, 30), "alpha", "", "beta")
+	m.cm.moveTo(textPos{line: 1, col: 0})
+
+	rows := strings.Split(m.cm.view(120, 4), "\n")
+	if !strings.Contains(rows[1], curStyle+" "+"\x1b[0m") {
+		t.Fatalf("the cursor is not marked on the blank line: %q", rows[1])
+	}
+	if strings.Contains(rows[0], curStyle) || strings.Contains(rows[2], curStyle) {
+		t.Fatalf("the cursor is marked on another line too: %q %q", rows[0], rows[2])
+	}
+}
+
 // A query that finds nothing marks nothing.
 func TestCopySearchWithoutAHitMarksNothing(t *testing.T) {
 	m := inCopy(tmuxModel(120, 30), "alpha", "beta")
 	m = pressAll(m, "/", "z", "z", "enter")
 	if strings.Contains(m.cm.view(120, 3), findStyle) {
 		t.Fatal("a search without a hit left marks behind")
+	}
+}
+
+// Scrolling up is copy mode: the wheel freezes the transcript where it is, and
+// the live view keeps following behind the snapshot.
+func TestWheelUpFreezesTheTranscript(t *testing.T) {
+	m := longTranscript(100, 20)
+	before := m.vp.YOffset
+	if m.cm != nil {
+		t.Fatal("the transcript started out frozen")
+	}
+	mm, _ := m.Update(wheelMsg(tea.MouseButtonWheelUp))
+	m = mm.(Model)
+
+	if m.cm == nil {
+		t.Fatal("the wheel up did not freeze the transcript")
+	}
+	if m.cm.savedOff != before || !m.cm.savedFollow {
+		t.Fatalf("the snapshot remembers off=%d follow=%v, want %d and true", m.cm.savedOff, m.cm.savedFollow, before)
+	}
+	if m.vp.YOffset != before {
+		t.Fatalf("the live view moved to %d behind the snapshot", m.vp.YOffset)
+	}
+	// the snapshot scrolls at once, and the cursor it leaves behind is pinned to the
+	// bottom row: from here it holds its line in the text while the text moves
+	lines := max(1, m.prefs.Transcript.WheelLines)
+	if want := before - lines; m.cm.off != want {
+		t.Fatalf("the snapshot is at %d after one notch, want %d", m.cm.off, want)
+	}
+	if got := m.cm.cur.line - m.cm.off; got != m.cm.h-1 {
+		t.Fatalf("the cursor sits on row %d, want the bottom row %d", got, m.cm.h-1)
+	}
+}
+
+// Scrolling back down walks the cursor up the screen while the text holds still
+// under it, and the top row is where it stops. The way up is the other way round,
+// and from the tail it pins at once, since the cursor is already on the bottom row.
+func TestScrollingBackDownWalksTheCursorUp(t *testing.T) {
+	m := longTranscript(100, 20)
+	for range 3 {
+		mm, _ := m.Update(wheelMsg(tea.MouseButtonWheelUp))
+		m = mm.(Model)
+	}
+	bottom := m.cm.h - 1
+	if got := m.cm.cur.line - m.cm.off; got != bottom {
+		t.Fatalf("the cursor sits on row %d, want the bottom row %d", got, bottom)
+	}
+	line := m.cm.cur.line
+
+	mm, _ := m.Update(wheelMsg(tea.MouseButtonWheelDown))
+	m = mm.(Model)
+	if m.cm == nil {
+		t.Fatal("the wheel down left copy mode while the snapshot still had rows below")
+	}
+	if m.cm.cur.line != line {
+		t.Fatalf("the cursor moved in the text, from line %d to %d", line, m.cm.cur.line)
+	}
+	if got := m.cm.cur.line - m.cm.off; got >= bottom {
+		t.Fatalf("the cursor stayed on row %d instead of walking up the screen", got)
+	}
+
+	// and it holds its place in the text, so the way back up is the way it came
+	line = m.cm.cur.line
+	mm, _ = m.Update(wheelMsg(tea.MouseButtonWheelUp))
+	m = mm.(Model)
+	if m.cm.cur.line != line {
+		t.Fatalf("the wheel up moved the cursor in the text, from line %d to %d", line, m.cm.cur.line)
+	}
+}
+
+// A cursor that has reached the top row stays there: the snapshot keeps scrolling
+// under it, so the row is the last thing that moves.
+func TestTheCursorSticksAtTheTopRowGoingDown(t *testing.T) {
+	m := longTranscript(100, 20)
+	mm, _ := m.Update(wheelMsg(tea.MouseButtonWheelUp))
+	m = mm.(Model)
+	cm := m.cm
+	cm.scrollBy(-200) // reading from the start of the transcript: there is room below
+
+	var row int
+	for steps := 0; steps < cm.h+2; steps++ {
+		row = cm.cur.line - cm.off
+		if row == 0 {
+			break
+		}
+		cm.scrollBy(1)
+	}
+	if row != 0 {
+		t.Fatalf("scrolling down stopped on row %d, want the top row", row)
+	}
+	cm.scrollBy(1) // the row is the thing that holds: the line rides the window
+	if got := cm.cur.line - cm.off; got != 0 {
+		t.Fatalf("the cursor left the top row for row %d", got)
+	}
+}
+
+// The wheel down at the end of the snapshot is the live tail again, with nothing
+// frozen in front of it.
+func TestWheelDownAtTheEndLeavesCopyMode(t *testing.T) {
+	m := longTranscript(100, 20)
+	mm, _ := m.Update(wheelMsg(tea.MouseButtonWheelUp))
+	m = mm.(Model)
+	m.cm.cur = m.cm.clamp(textPos{line: len(m.cm.lines) - 1})
+	m.cm.ensureVisible()
+
+	mm, _ = m.Update(wheelMsg(tea.MouseButtonWheelDown))
+	m = mm.(Model)
+	if m.cm != nil {
+		t.Fatal("the wheel down left the snapshot in front of the live tail")
+	}
+	if !m.follow || !m.vp.AtBottom() {
+		t.Fatalf("follow=%v atBottom=%v, want the live tail", m.follow, m.vp.AtBottom())
+	}
+}
+
+// ctrl+c leaves copy mode and goes to the bottom, wherever the reader had scrolled
+// to and whatever the live view was doing.
+func TestCtrlCLeavesCopyModeAtTheBottom(t *testing.T) {
+	m := longTranscript(100, 20)
+	mm, _ := m.handleKey(key(tea.KeyUp))
+	m = mm.(Model)
+	if m.cm == nil {
+		t.Fatal("up did not freeze the transcript")
+	}
+	m.cm.savedOff, m.cm.savedFollow = 0, false // as if it had been opened while scrolled back
+	m.follow = false
+	m = pressAll(m, "g", "g") // and read from the start
+
+	mm, _ = m.handleKey(key(tea.KeyCtrlC))
+	m = mm.(Model)
+
+	if m.cm != nil {
+		t.Fatal("ctrl+c did not leave copy mode")
+	}
+	if !m.follow || !m.vp.AtBottom() {
+		t.Fatalf("follow=%v offset=%d, want the live bottom", m.follow, m.vp.YOffset)
+	}
+}
+
+// A transcript with nothing above it does not freeze: there is nothing to read
+// back to, and taking the keyboard would only cost the reader their draft.
+func TestScrollingAShortTranscriptStaysLive(t *testing.T) {
+	m := tmuxModel(100, 20)
+	m.timeline.push(&Entry{Kind: "user", Text: "one line"})
+	m.refreshViewport()
+	mm, _ := m.handleKey(key(tea.KeyUp))
+	if got := mm.(Model); got.cm != nil {
+		t.Fatal("a transcript that fits in the window was frozen")
+	}
+}
+
+// wheelMsg is a wheel notch over the transcript, the row the pointer sits on.
+func wheelMsg(button tea.MouseButton) tea.MouseMsg {
+	return tea.MouseMsg{X: 20, Y: 6, Button: button, Action: tea.MouseActionPress}
+}
+
+// A downward step with nothing below it leaves copy mode: reading back is a frozen
+// transcript, and past its end is the live tail again. The step onto the last line
+// still moves the cursor, so its text can be selected.
+func TestScrollingDownPastTheSnapshotLeaves(t *testing.T) {
+	m := inCopy(tmuxModel(100, 30), "one", "two", "three")
+	m.cm.moveTo(textPos{line: 1})
+
+	mm, _ := m.handleKey(runes("j")) // onto the last line
+	m = mm.(Model)
+	if m.cm == nil || m.cm.cur.line != 2 {
+		t.Fatal("j did not step onto the last line")
+	}
+	mm, _ = m.handleKey(runes("j")) // and past it
+	m = mm.(Model)
+	if m.cm != nil {
+		t.Fatal("j below the last line left the snapshot in front of the live tail")
+	}
+	if !m.follow || !m.vp.AtBottom() {
+		t.Fatalf("follow=%v atBottom=%v, want the live tail", m.follow, m.vp.AtBottom())
 	}
 }

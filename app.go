@@ -189,6 +189,7 @@ type Model struct {
 	drag           dragTarget
 	modelCache     map[string][]ModelInfo // provider -> models
 	vpLines        []string               // rendered transcript lines, for mouse selection
+	pills          []Pill                 // plugin bubbles under the message box, per agent
 	cm             *copyMode              // ctrl+a [: a frozen snapshot of the transcript
 	hist           *promptHistory
 	prefs          *Config     // settings (config.toml), changed in the settings panel (c) or the file
@@ -417,6 +418,8 @@ func (m *Model) handleBridge(b BridgeMsg) tea.Cmd {
 			}
 		}
 		return tea.Batch(m.reconcile(hadPerm), m.driveAsks())
+	case "pills": // a plugin's composer bubbles, as its client code registered them
+		m.pills = b.Pills
 	case "workspaces":
 		hadPerm := m.permHeight()
 		m.wsKnown = true
@@ -1600,7 +1603,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, c
 			}
 			if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
-				m.wheel(msg.Button == tea.MouseButtonWheelUp)
+				return m.wheel(msg.Button == tea.MouseButtonWheelUp)
 			}
 			return m, nil
 		}
@@ -1833,6 +1836,12 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 		if m.overlay == ovConfirm && m.conf.quit { // a second ctrl+c confirms
 			m.shutdown()
 			return m, tea.Quit
+		}
+		// the draft is the cheapest thing ctrl+c can take, and taking it comes before
+		// asking about the session: a half-written message is never one keystroke from
+		// quitting, which is how the other agents behave
+		if m.overlay == ovNone && m.clearDraft() {
+			return m, nil
 		}
 		return m.quit("ctrl+c")
 	}
@@ -2269,45 +2278,88 @@ func (m Model) dispatch(k tea.KeyMsg, text bool) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// wheel scrolls the transcript by the settings' lines per notch, speeding up
+// wheel scrolls the live transcript by the settings' lines per notch, speeding up
 // (one line per step, up to the settings' fastest) while the wheel keeps
-// spinning; a trackpad sends a wheel event every few milliseconds.
-func (m *Model) wheel(up bool) {
+// spinning; a trackpad sends a wheel event every few milliseconds. Upward is copy
+// mode, which owns the wheel once it is open.
+func (m Model) wheel(up bool) (tea.Model, tea.Cmd) {
 	if time.Since(m.lastWheel) < 60*time.Millisecond {
 		m.wheelSpeed = min(m.wheelSpeed+1, m.prefs.Transcript.WheelMax)
 	} else {
 		m.wheelSpeed = m.prefs.Transcript.WheelLines
 	}
 	m.lastWheel = time.Now()
-	if up {
-		m.vp.LineUp(m.wheelSpeed)
-	} else {
-		m.vp.LineDown(m.wheelSpeed)
+	n := max(1, m.wheelSpeed)
+	if !up { // the live view is at its end already: there is nothing below it
+		m.vp.LineDown(n)
+		m.follow = m.vp.AtBottom()
+		return m, nil
 	}
-	m.follow = m.vp.AtBottom()
+	return m.scrolled(true, func(cm *copyMode) { cm.scrollBy(-n) })
 }
 
+// scroll is the transcript's keys. They move the snapshot, not the live viewport:
+// the first one up freezes what is on screen, and the last one down goes back to
+// the live tail.
 func (m Model) scroll(key string) (tea.Model, tea.Cmd) {
+	n := m.prefs.Transcript.KeyLines
 	switch key {
 	case "pgup":
-		m.vp.ViewUp()
+		return m.scrolled(true, func(cm *copyMode) { cm.scrollBy(-cm.h + 1) })
 	case "pgdown":
-		m.vp.ViewDown()
+		return m.scrolled(false, func(cm *copyMode) { cm.scrollBy(cm.h - 1) })
 	case "ctrl+u":
-		m.vp.HalfViewUp()
+		return m.scrolled(true, func(cm *copyMode) { cm.scrollBy(-cm.h / 2) })
 	case "ctrl+d":
-		m.vp.HalfViewDown()
+		return m.scrolled(false, func(cm *copyMode) { cm.scrollBy(cm.h / 2) })
 	case "K":
-		m.vp.LineUp(m.prefs.Transcript.KeyLines)
+		return m.scrolled(true, func(cm *copyMode) { cm.scrollBy(-n) })
 	case "J":
-		m.vp.LineDown(m.prefs.Transcript.KeyLines)
+		return m.scrolled(false, func(cm *copyMode) { cm.scrollBy(n) })
 	case "g":
-		m.vp.GotoTop()
+		return m.scrolled(true, func(cm *copyMode) { cm.gotoLine(0) })
 	case "G":
-		m.vp.GotoBottom()
+		if m.cm == nil { // already live: the end is where the viewport is
+			m.follow = true
+			m.vp.GotoBottom()
+			return m, nil
+		}
+		m.cm.gotoLine(len(m.cm.lines) - 1)
 	}
-	m.follow = m.vp.AtBottom()
 	return m, nil
+}
+
+// scrolled runs one gesture on the transcript. Scrolling up is copy mode: a
+// transcript read back is a frozen one, so there is one state here, not a scroll
+// offset beside a copy mode. Scrolling down when the snapshot has nothing left
+// below drops it and puts the live tail back.
+func (m Model) scrolled(up bool, move func(*copyMode)) (tea.Model, tea.Cmd) {
+	switch {
+	case m.cm == nil && !up:
+		return m, nil // the live view is already at its end
+	case m.cm == nil:
+		if !m.freezable() {
+			return m, nil
+		}
+		opened, _ := m.openCopyMode()
+		m = opened.(Model)
+		if m.cm == nil {
+			return m, nil
+		}
+	case !up && m.cm.cur.line >= len(m.cm.lines)-1:
+		return m.closeCopyMode(), nil
+	}
+	move(m.cm)
+	return m, nil
+}
+
+// freezable says the transcript on screen has something above it to read back to:
+// an agent's transcript, with no dialog over it and more lines than fit.
+func (m Model) freezable() bool {
+	if m.overlay != ovNone || m.selTerm != "" || m.current() == nil {
+		return false
+	}
+	return len(m.vpLines) > m.vp.Height
 }
 
 // confirmation is a yes/no question in a dialog (ovConfirm).
@@ -2754,6 +2806,22 @@ func (m Model) quit(key string) (tea.Model, tea.Cmd) {
 	}})
 }
 
+// clearDraft throws away what has been typed but not sent, and says what the next
+// ctrl+c would do. It reports whether there was anything to clear.
+func (m *Model) clearDraft() bool {
+	if strings.TrimSpace(m.input.Value()) == "" {
+		return false
+	}
+	m.input.Reset()
+	m.fitInput()
+	m.slash = nil // its query was the text that has just gone
+	if m.drafts != nil {
+		delete(m.drafts, m.currentKey())
+	}
+	m.setStatus("Draft cleared · ctrl+c again quits", false)
+	return true
+}
+
 func (m *Model) shutdown() {
 	if m.session != nil {
 		m.session.close() // the last frame carries the deletions, and no new picture
@@ -3162,8 +3230,9 @@ func (m Model) topRight(head string, w int) string {
 	return strings.Join(lines, "\n")
 }
 
-// composerStatus is the line under the message box: activity on the left, the
-// model, subagents and scroll position on the right.
+// composerStatus is the line under the message box: what the agent is doing and the
+// plugins' bubbles on the left, the model, subagents and scroll position on the
+// right. The split is the app's: its composer track sits under the input too.
 func (m Model) composerStatus(a Agent, w int) string {
 	left := ""
 	if a.Status == "running" && m.strandedAsk(a) {
@@ -3173,6 +3242,12 @@ func (m Model) composerStatus(a Agent, w int) string {
 		left = " " + m.activityLine(a)
 	} else if len(m.perms[a.ID]) > 0 {
 		left = " " + sRed.Bold(true).Render("! waiting for permission")
+	}
+	if ps := m.pillsOf(a.ID); len(ps) > 0 {
+		if left != "" {
+			left += sMuted.Render("  ")
+		}
+		left += pillRow(ps)
 	}
 	// right side parts, with what gives way first when the window is narrow: the
 	// model and the send hints are the last to go, since they say what Enter does

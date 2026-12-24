@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
 
-// imageLog records what the pictures did, and only when PASEO_TUI_DEBUG is set: why
-// one of them stayed away cannot be answered from outside, because the terminal says
-// nothing about what it dropped.
+// imageLog records what the pictures did, and only when PASEO_TUI_DEBUG asks for it:
+// why one of them stayed away cannot be answered from outside, because the terminal
+// says nothing about what it dropped.
 var imageLog struct {
 	once  sync.Once
 	file  *os.File
@@ -19,10 +20,14 @@ var imageLog struct {
 	n     int
 }
 
-// imageDebug is whether the record is wanted. On for now, while the pictures are still
-// misbehaving, and off with PASEO_TUI_DEBUG=0.
+// imageDebug is whether the record is wanted: off unless PASEO_TUI_DEBUG is set to
+// anything but 0, so a variable left at 0, or unset, writes nothing.
 func imageDebug() bool {
-	return os.Getenv("PASEO_TUI_DEBUG") != "0"
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PASEO_TUI_DEBUG"))) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
 }
 
 // imageLogf writes one line, and never fails: a few hundred of them from a session are

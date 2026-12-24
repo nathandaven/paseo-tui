@@ -22,6 +22,7 @@ import { selectDaemonTarget, describeDaemonTarget } from "paseo-cli/utils/daemon
 import { fetchProjectedTimelineItems } from "paseo-cli/utils/timeline.js";
 import { runRunCommand } from "paseo-cli/commands/agent/run.js";
 import { runStart } from "paseo-cli/commands/daemon/start.js";
+import { createPillHost } from "./plugins.js";
 
 type Json = Record<string, unknown>;
 type Client = Awaited<ReturnType<typeof connectToDaemon>>;
@@ -56,6 +57,18 @@ delete process.env.PASEO_WORKSPACE_ID;
 const target = selectDaemonTarget(parseArgs(process.argv.slice(2)));
 let client: Client | null = null;
 
+// ---------- plugin pills ----------
+// the daemon hands out the same plugin bundles the app runs, and a pill is a label a
+// terminal can draw, so the bridge runs them headless and passes the labels on
+const pills = createPillHost({
+  onPills(list) {
+    emit({ type: "pills", pills: list });
+  },
+  onWarn(message) {
+    toStderr("pills: " + message); // a plugin the app would run is not worth a status line
+  },
+});
+
 // ---------- agent directory (live) ----------
 const agents = new Map<string, Json>();
 let includeArchived = false;
@@ -85,6 +98,7 @@ async function observeAgents(c: Client): Promise<void> {
         const agent = e.agent as Json;
         agents.set(agent.id as string, { ...agent, project: e.project ?? null });
       }
+      pills.agents(((snap as unknown as Json).entries as Json[]) ?? []);
       scheduleFlush();
     },
     update(message) {
@@ -98,6 +112,7 @@ async function observeAgents(c: Client): Promise<void> {
       } else if (p.kind === "remove") {
         agents.delete(p.agentId as string);
       }
+      pills.agentUpdate(m as unknown as Json);
       scheduleFlush();
     },
     error(err) {
@@ -361,6 +376,8 @@ async function doConnect(): Promise<void> {
     cancelReconnect();
     emit({ type: "connected", host: describeDaemonTarget(target) });
     await observeAgents(c);
+    // after the directory: pills hang off the agents that are there
+    void pills.load(c).catch((err) => toStderr("pills: " + errMessage(err)));
     // older daemons may not stream workspaces. The TUI then derives them from agents
     await observeWorkspaces(c).catch((err) =>
       emit({ type: "warn", message: "workspaces unavailable: " + errMessage(err) }),

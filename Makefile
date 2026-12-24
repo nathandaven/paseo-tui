@@ -24,7 +24,7 @@ help: ## Show this help
 
 bridge: bridge/dist/paseo-bridge.mjs ## Bundle the Node bridge (fetches Paseo $(PASEO_REF) once)
 
-bridge/dist/paseo-bridge.mjs: bridge/bridge.ts scripts/build-bridge.sh
+bridge/dist/paseo-bridge.mjs: $(wildcard bridge/*.ts) scripts/build-bridge.sh
 	./scripts/build-bridge.sh
 
 build: bridge ## Build ./paseo-tui for this machine

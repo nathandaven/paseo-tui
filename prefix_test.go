@@ -149,6 +149,27 @@ func TestTabBindingFromATerminal(t *testing.T) {
 	}
 }
 
+// ctrl+c takes the draft before it asks about quitting: a half-written message is
+// cleared first, and the second ctrl+c is the one that asks.
+func TestCtrlCClearsTheDraftFirst(t *testing.T) {
+	m := composerModel(draft)
+	mm, _ := m.handleKey(key(tea.KeyCtrlC))
+	m = mm.(Model)
+	if m.overlay == ovConfirm {
+		t.Fatal("ctrl+c asked to quit with a draft in the box")
+	}
+	if got := m.input.Value(); got != "" {
+		t.Fatalf("the draft is still in the box: %q", got)
+	}
+	if got := m.drafts[m.currentKey()]; got != "" {
+		t.Fatalf("the draft is still parked on the tab: %q", got)
+	}
+	mm, _ = m.handleKey(key(tea.KeyCtrlC))
+	if mm.(Model).overlay != ovConfirm {
+		t.Fatal("the second ctrl+c did not ask to quit")
+	}
+}
+
 // ctrl+c quits even unarmed, so the app is never a keystroke away from nothing.
 func TestCtrlCQuitsUnarmed(t *testing.T) {
 	m := normalModel()

@@ -35,6 +35,7 @@ type BridgeMsg struct {
 	Message       string            `json:"message"`
 	AgentID       string            `json:"agentId"`
 	Agents        []Snapshot        `json:"agents"`
+	Pills         []Pill            `json:"pills"`
 	Workspaces    []Workspace       `json:"workspaces"`
 	EmptyProjects []EmptyProject    `json:"emptyProjects"`
 	Items         []json.RawMessage `json:"items"`

@@ -37,3 +37,15 @@ func TestTheRecordIsSilentWhenTurnedOff(t *testing.T) {
 		t.Fatal("a log was written with nothing asking for one")
 	}
 }
+
+// The record is off unless it is asked for: a session that never mentions the
+// variable writes nothing, however the pictures behave.
+func TestTheRecordIsOffByDefault(t *testing.T) {
+	t.Setenv("PASEO_TUI_DEBUG", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	resetImageLog()
+	imageLogf("not written")
+	if _, err := os.Stat(join(cacheDir(), "images.log")); err == nil {
+		t.Fatal("a log was written without the variable asking for one")
+	}
+}

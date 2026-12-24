@@ -32,6 +32,7 @@ newline-delimited JSON over stdio.
 | `main.go` | flags, finding a JavaScript runtime and the bridge, starting the program |
 | `app.go` | the model: state, update loop, keys, main pane, footer |
 | `bridge.go`, `bridge/bridge.ts` | the Go ⇄ Node protocol and the daemon calls |
+| `bridge/plugins.ts`, `pills.go` | plugin client code run headless in the bridge, and the composer pills it registers |
 | `sidebar.go`, `workspace.go` | the project → workspace tree and status buckets |
 | `timeline.go` | turning timeline items into the rendered transcript |
 | `form.go`, `project.go` | New workspace / new agent, and Add project |

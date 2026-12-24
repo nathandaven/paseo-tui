@@ -20,7 +20,7 @@ var helpSections = []helpSection{
 	{"Prefix", [][2]string{
 		{"ctrl+a", "arms the next key: every key below, unless it says plain"},
 		{"esc", "puts an armed prefix away, and clears a text selection"},
-		{"ctrl+c", "quit while the main view has the keys (asks, and again confirms)"},
+		{"ctrl+c", "clear the draft, then quit (asks, and again confirms)"},
 		{"plain keys", "an agent tab's field, dialogs and shells take them as typed; a pane keeps all but the prefix"},
 	}},
 	{"Navigate · ctrl+a, but moving around is plain", [][2]string{
@@ -56,8 +56,8 @@ var helpSections = []helpSection{
 		{"ctrl+g", "write the prompt in $EDITOR instead, and come back with it"},
 		{"esc", "leave the message box"},
 	}},
-	{"Copy mode · ctrl+a [", [][2]string{
-		{"h j k l · arrows", "move the cursor over the frozen transcript, or a shell's scrollback"},
+	{"Copy mode · scroll up, or ctrl+a [", [][2]string{
+		{"h j k l · arrows", "move the cursor over the frozen transcript, or a shell's scrollback"}, {"wheel · k j", "a scroll up opens copy mode and scrolls the buffer at once; past its end is the live tail"},
 		{"w / b / e · W / B / E", "next word, previous word, end of word (capitals ignore punctuation)"},
 		{"0 · ^ · $", "first column, first non-blank, last column"},
 		{"gg · G · H · M · L", "first line, last line, top, middle, bottom of the screen"},
@@ -69,7 +69,7 @@ var helpSections = []helpSection{
 		{"enter", "copy the selection, stay, and clear it"},
 		{"/ · ?", "search forward · backward, the query on the top row"},
 		{"n · N", "next match · the one before"},
-		{"q · esc", "leave copy mode without copying"},
+		{"q · esc", "leave copy mode without copying, back where you were"}, {"ctrl+c", "leave copy mode and go to the bottom, where the agent is writing"},
 	}},
 	{"Agents · ctrl+a", [][2]string{
 		{"n", "new agent in this workspace"},

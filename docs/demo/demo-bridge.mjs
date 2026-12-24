@@ -342,10 +342,19 @@ function handle(req) {
   }
 }
 
+// ---------- plugin pills ----------
+// the composer's track of plugin bubbles, which a real host fills in from its
+// plugins' client code. The demo makes up a budget, for every agent.
+const pills = agents.flatMap((a) => [
+  { agentId: a.id, id: "demo-budget/vibe", label: "$234.05/$300", title: "Mistral vibe budget · $65.95 left · resets in 12 days" },
+  { agentId: a.id, id: "demo-budget/api", label: "$6.50/$30", title: "Mistral api budget · $23.50 left" },
+]);
+
 emit({ type: "hello", host: "home ~/.paseo", local: true });
 setTimeout(() => {
   emit({ type: "connected", host: "home ~/.paseo" });
   emit({ type: "agents", agents });
+  emit({ type: "pills", pills });
   emit({ type: "workspaces", workspaces, emptyProjects: [] });
 }, 150);
 

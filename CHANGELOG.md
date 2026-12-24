@@ -8,6 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Plugin composer pills under the message box, on the left, as plain text in the grey the model and the
+  keys wear. The daemon hands every client the same compiled plugin bundle the app runs, so the bridge
+  evaluates it without the app's views and keeps whatever it registers as a pill: a label and its title,
+  in the order the plugins registered them. A bundle gets the real plugin SDK, zod and React, so its
+  settings schemas parse and its defaults hold, and an agent handle with the last usage, the agent's own
+  updates and a timeline subscription shared by every plugin that follows that agent, which is enough for
+  a plugin to measure a turn as it runs. The agent's activity keeps the left of the row, the model and
+  the keys the right, and a pill's popover stays in the app where there is somewhere to draw it. A
+  plugin the TUI cannot run is left out, and the rest still work.
+- Scrolling the transcript up is copy mode, so reading back and copy mode are one state instead of two:
+  the wheel, the arrows, `j`/`k` and `pgup` freeze what is on screen and scroll it at once, the text
+  holding still under a cursor that walks the screen and stops on the row it runs into: pinned to the
+  bottom on the way back, and on the way down a row per line until it reaches the top, where it stays. It
+  keeps a cell of its own on the blank rows between turns, so it cannot blink out as the snapshot scrolls.
+  A step down past the end of the snapshot is the live tail again, `ctrl+c` leaves copy mode at the bottom
+  of the transcript, and `gg` and `G` still reach its first and last line.
 - A tmux-style presentation, which is how the app now starts. Instead of a header row, a tab bar and a
   footer, there is a tab bar with a divider row under it: numbered tabs on the left, project, branch, PR,
   diff and the agent's state on the right, cut down rather than wrapped when the window is narrow. The tab
@@ -21,7 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A `ctrl+a` prefix, as in tmux: press it, then a key, and every shortcut in the app follows it. A key on
   its own only moves around, so a stray letter can no longer archive an agent or stop one.
 - A draft belongs to its tab. Switching tabs brings back what you typed there, sending clears it, and a
-  closed tab takes its draft with it, so a message can no longer reach the wrong agent.
+  closed tab takes its draft with it, so a message can no longer reach the wrong agent. `ctrl+c` takes the
+  draft before it takes the session: the first press clears what is typed and says so, and the next one
+  asks to quit, the way other agents behave.
 - `ctrl+a s` switches session, tmux style: a searchable picker of workspaces, with the one you are in
   marked, and under them the checkouts under `~/Developer`, so a session can start in a folder you have not
   opened yet. The list comes from the daemon, one directory at a time and with paths it resolves itself, so
@@ -32,6 +50,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- The record of what the pictures did is off unless `PASEO_TUI_DEBUG` asks for it. It was on for every
+  session while the pictures were misbehaving, and a variable left at `0` still writes nothing.
 - An agent tab holds the keyboard, the way a shell tab does: plain keys type into the field and `esc`
   steps out to the tree. `ctrl+a` still reaches everything from there.
 - The prefix wins over whatever has the keyboard, so a tab or session binding works while a message box or

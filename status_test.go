@@ -396,25 +396,39 @@ func TestDoublePrefixInTheComposerGoesToLineStart(t *testing.T) {
 	}
 }
 
-// Plain arrows scroll the content in tmux mode; they never walk a tree you
-// cannot see. In the sidebar presentation they still move the cursor.
+// Plain arrows scroll the content in tmux mode: the first one up freezes the
+// transcript, so what is read back cannot move under the reader. They never walk a
+// tree you cannot see.
 func TestArrowsArePlainOnTheContent(t *testing.T) {
-	m := tmuxModel(100, 20)
-	m.vp.SetContent(strings.Repeat("line of transcript\n", 40))
-	m.vp.GotoBottom()
-	mm, _ := m.handleKey(key(tea.KeyUp))
-	if got := mm.(Model); got.vp.AtBottom() {
-		t.Fatal("up did not scroll the transcript in tmux mode")
+	for _, hide := range []bool{true, false} {
+		m := longTranscript(100, 20)
+		m.state.HideSidebar = hide
+		m.focus = focusContent
+		mm, _ := m.handleKey(key(tea.KeyUp))
+		got := mm.(Model)
+		if got.cm == nil {
+			t.Fatalf("hideSidebar=%v: up did not freeze the transcript", hide)
+		}
+		if want := got.cm.savedOff - m.prefs.Transcript.KeyLines; got.cm.off != want {
+			t.Fatalf("hideSidebar=%v: the snapshot scrolled to %d, want %d", hide, got.cm.off, want)
+		}
+		if got.vp.YOffset != got.cm.savedOff {
+			t.Fatalf("hideSidebar=%v: the live view scrolled to %d behind the snapshot", hide, got.vp.YOffset)
+		}
 	}
-	m = tmuxModel(100, 20)
-	m.state.HideSidebar = false
-	m.focus = focusContent
-	m.vp.SetContent(strings.Repeat("line of transcript\n", 40))
-	m.vp.GotoBottom()
-	mm, _ = m.handleKey(key(tea.KeyUp))
-	if got := mm.(Model); got.vp.AtBottom() {
-		t.Fatal("up did not scroll the transcript with the content focused")
+}
+
+// longTranscript fills the transcript with more lines than the window holds, so a
+// scroll has somewhere to go.
+func longTranscript(w, h int) Model {
+	m := tmuxModel(w, h)
+	for i := 0; i < 60; i++ {
+		m.timeline.push(&Entry{Kind: "user", Text: "line " + itoa(i)})
 	}
+	m.refreshViewport()
+	m.follow = true
+	m.vp.GotoBottom()
+	return m
 }
 
 // The status line never spills over, whatever the tabs and the window.
@@ -555,6 +569,7 @@ func TestComposerStatusLineStaysOneRow(t *testing.T) {
 	m := composerModel(draft)
 	m.prefs.Tabs.Model = true
 	a := *m.current()
+	m.pills = testPills(a.ID)
 	for _, w := range []int{24, 31, 40, 52, 62, 80, 120, 200} {
 		line := m.composerStatus(a, w)
 		if n := ansi.StringWidth(line); n > w {
@@ -861,5 +876,48 @@ func TestStatusMessagesSitInTheTopRightCorner(t *testing.T) {
 	}
 	if !strings.Contains(strings.Split(m.View(), "\n")[0], sRed.Render("No match")) {
 		t.Fatal("the error lost its colour in the corner")
+	}
+}
+
+// testPills are a plugin's bubbles for one agent, the shape the bridge sends.
+func testPills(agentID string) []Pill {
+	return []Pill{
+		{AgentID: agentID, ID: "mistral-usage/mistral-vibe", Label: "$234.05/$300", Title: "Mistral vibe budget · $65.95 left"},
+		{AgentID: agentID, ID: "mistral-usage/mistral-api", Label: "$6.50/$30", Title: "Mistral api budget · $23.50 left"},
+	}
+}
+
+// A plugin's bubbles belong under the message box on the left, where the app draws
+// its composer track: the model and the keys keep the right end.
+func TestPluginPillsSitOnTheLeft(t *testing.T) {
+	m := composerModel(draft)
+	m.prefs.Tabs.Model = true
+	a := *m.current()
+	m.pills = append(testPills(a.ID), Pill{AgentID: "a-2", ID: "other/thing", Label: "not mine"})
+
+	line := ansi.Strip(m.composerStatus(a, 120))
+	for _, want := range []string{"$234.05/$300", "$6.50/$30"} {
+		at := strings.Index(line, want)
+		if at < 0 {
+			t.Fatalf("the row does not show %q: %q", want, line)
+		}
+		if at > 40 {
+			t.Fatalf("%q sits at column %d, not on the left: %q", want, at, line)
+		}
+	}
+	if strings.Contains(line, "not mine") {
+		t.Fatalf("another agent's pill was drawn: %q", line)
+	}
+	if got, want := strings.TrimRight(line, " "), "enter send · esc done"; !strings.HasSuffix(got, want) {
+		t.Fatalf("the keys gave up the right end: %q", got)
+	}
+	if strings.Index(line, "$234.05/$300") > strings.Index(line, "enter send") {
+		t.Fatalf("the pills are on the right of the row: %q", line)
+	}
+	if !strings.Contains(line, "$234.05/$300 · $6.50/$30") {
+		t.Fatalf("the pills are not one line of plain text: %q", line)
+	}
+	if !strings.Contains(m.composerStatus(a, 120), sMuted.Render("$6.50/$30")) {
+		t.Fatal("a pill is not drawn in the quiet grey the rest of the row uses")
 	}
 }

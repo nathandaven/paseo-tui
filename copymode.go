@@ -10,10 +10,11 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// copyMode reads the transcript without touching it: ctrl+a [ freezes what is on
-// screen, so streaming updates can neither move the text under the cursor nor
-// clear a selection. The live view keeps updating behind the snapshot, and q or
-// esc drops back to it exactly where the reader was.
+// copyMode reads the transcript without touching it: scrolling up, or ctrl+a [,
+// freezes what is on screen, so streaming updates can neither move the text under
+// the cursor nor clear a selection. The live view keeps updating behind the
+// snapshot, q and esc drop back to it where the reader was, a scroll down past the
+// end is the live tail, and ctrl+c goes to the bottom, where the agent is writing.
 type copyMode struct {
 	lines   []string // the snapshot: rendered lines, ANSI and all
 	rs      [][]rune // the same lines, stripped, for motions and extraction
@@ -223,12 +224,25 @@ func (cm *copyMode) place(where int) {
 	cm.off = min(max(cm.off, 0), max(0, len(cm.lines)-cm.h))
 }
 
-// scrollPage moves the cursor by roughly a screenful, scrolling with it:
-// ctrl+u/ctrl+d for half, ctrl+b/ctrl+f and pgup/pgdown for a whole one.
-func (cm *copyMode) scrollPage(rows int) {
+// scrollBy moves the window over the snapshot and leaves the cursor on its line in
+// the text, so the cursor block walks the screen while the text holds still under
+// it. Scrolling up keeps it on the bottom row, where it already sits, and scrolling
+// back down climbs it a row per line until the top row is where it stops. The
+// snapshot moves, never the cursor: a motion is what moves it, and a stopped edge
+// leaves both of them alone.
+func (cm *copyMode) scrollBy(rows int) {
 	cm.off = min(max(cm.off+rows, 0), max(0, len(cm.lines)-cm.h))
-	cm.cur = cm.clamp(textPos{line: cm.cur.line + rows, col: cm.cur.col})
-	cm.ensureVisible()
+	cm.pinToWindow()
+}
+
+// pinToWindow keeps the cursor on a row of the window, on the edge it has run into.
+// A cursor somewhere else on screen does not move: only one the snapshot has left
+// behind is brought back, which is what holds it against an edge.
+func (cm *copyMode) pinToWindow() {
+	line := min(max(cm.cur.line, cm.off), cm.off+cm.h-1)
+	if line != cm.cur.line {
+		cm.cur = cm.clamp(textPos{line: line, col: cm.cur.col})
+	}
 }
 
 // wordMotion is w, b and e: to the next word start, the previous one, or the end
@@ -547,6 +561,12 @@ func (cm *copyMode) paintLine(i int, line string) string {
 		at, j = end, k
 	}
 	out.WriteString(ansi.TruncateLeft(line, at, ""))
+	// a blank line has no cell to mark, so the cursor gets one of its own: without it
+	// the block goes out on every blank row between the turns, which is where the
+	// bottom row sits while the transcript is read back
+	if i == cm.cur.line && cm.widths[i] == 0 {
+		out.WriteString("\x1b[0m" + curStyle + " " + "\x1b[0m")
+	}
 	return keepPicture(out.String(), line)
 }
 
@@ -717,6 +737,16 @@ func (cm *copyMode) startCursor() {
 	cm.cur = cm.clamp(textPos{line: line, col: col})
 }
 
+// closeCopyModeAtBottom drops the snapshot and returns to the live tail, the one
+// place that keeps growing: ctrl+c is the way out of reading back.
+func (m Model) closeCopyModeAtBottom() Model {
+	m = m.closeCopyMode()
+	m.follow = true
+	m.refreshViewport()
+	m.vp.GotoBottom()
+	return m
+}
+
 // closeCopyMode drops the snapshot and puts the live transcript back where the
 // reader left it: at the bottom while following, else at the same offset.
 func (m Model) closeCopyMode() Model {
@@ -742,8 +772,10 @@ func (m Model) copyModeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case m.prefix:
 		m.prefix = false
 		switch ks {
-		case "esc", "ctrl+c":
+		case "esc":
 			return m.closeCopyMode(), nil
+		case "ctrl+c":
+			return m.closeCopyModeAtBottom(), nil
 		case keyPrefix:
 			m = m.closeCopyMode()
 			return m.literalPrefix(k)
@@ -796,13 +828,18 @@ func (m Model) copyModeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch ks {
-	case "q", "esc", "ctrl+c":
+	case "q", "esc":
 		return m.closeCopyMode(), nil
+	case "ctrl+c": // out and down: the live tail, where the transcript keeps growing
+		return m.closeCopyModeAtBottom(), nil
 	case "h", "left":
 		cm.moveCells(-1, false)
 	case "l", "right":
 		cm.moveCells(1, false)
 	case "j", "down":
+		if cm.cur.line >= len(cm.lines)-1 { // the last line: the live tail is below it
+			return m.closeCopyMode(), nil
+		}
 		cm.moveLines(1)
 	case "k", "up":
 		cm.moveLines(-1)
@@ -837,13 +874,13 @@ func (m Model) copyModeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "z":
 		cm.pending = 'z'
 	case "ctrl+u":
-		cm.scrollPage(-cm.h / 2)
+		cm.scrollBy(-cm.h / 2)
 	case "ctrl+d":
-		cm.scrollPage(cm.h / 2)
+		cm.scrollBy(cm.h / 2)
 	case "ctrl+b", "pgup":
-		cm.scrollPage(-cm.h + 1)
+		cm.scrollBy(-cm.h + 1)
 	case "ctrl+f", "pgdown":
-		cm.scrollPage(cm.h - 1)
+		cm.scrollBy(cm.h - 1)
 	case "v", " ":
 		cm.visual(false)
 	case "V":
@@ -886,6 +923,7 @@ func (m Model) copyModeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // copyModeMouse scrolls the snapshot with the wheel and drags a selection on it.
+// A notch down from the end of the snapshot is the live tail again.
 func (m Model) copyModeMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	cm := m.cm
 	if cm == nil {
@@ -893,9 +931,12 @@ func (m Model) copyModeMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	switch {
 	case msg.Button == tea.MouseButtonWheelUp:
-		cm.moveLines(-max(1, m.prefs.Transcript.WheelLines))
+		cm.scrollBy(-max(1, m.prefs.Transcript.WheelLines))
 	case msg.Button == tea.MouseButtonWheelDown:
-		cm.moveLines(max(1, m.prefs.Transcript.WheelLines))
+		if cm.off >= max(0, len(cm.lines)-cm.h) { // the snapshot has nothing below
+			return m.closeCopyMode(), nil
+		}
+		cm.scrollBy(max(1, m.prefs.Transcript.WheelLines))
 	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress:
 		cm.moveTo(m.copyPosAt(msg.X, msg.Y))
 		cm.sel, cm.line, cm.anchor = true, false, cm.cur
